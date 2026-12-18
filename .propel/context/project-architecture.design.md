@@ -2,77 +2,110 @@
 
 ## Project Overview
 
-The system is a dental clinic management web application used by receptionists, dentists, patients and an administrator. Its core capability is booking appointments against dentist availability on one shared calendar, with patient records, treatment history and prescriptions, billing and payment tracking kept in the same application. Reminders, role-based access and a responsive desktop and mobile layout support daily clinic work.
+This project enhances the existing Dental Clinic Management System with automated appointment reminders sent by email and SMS for upcoming appointments. Patients receive the reminders and use them to confirm, cancel or reschedule their appointments. Clinic staff can see skipped or failed reminders on appointments. All existing functionality is preserved, consistent with the existing signed requirements and architecture.
 
-**Target users:** Receptionists, dentists, patients and administrators.
+**Target users:** Patients with upcoming appointments; clinic staff who review skipped or failed reminders on appointments.
 
 **High-level capabilities**
-- Patient registration: Registering a patient and keeping the patient's details in one record.
-- Appointment booking and availability: Booking, changing and cancelling appointments against dentist open slots, and setting and viewing when each dentist can be booked.
-- Appointment reminders: Reminding patients of upcoming appointments.
-- Treatment history and prescriptions: Keeping treatment records and writing prescriptions for patients.
-- Billing and payment tracking: Recording bills and tracking payments, included in the first release.
-- Administrative dashboard: A summary of clinic activity for the administrator.
-- Role-based access and responsive layout: Access limited by user role, with layouts for desktop and mobile.
+- Automated appointment reminders: Sends reminders of upcoming appointments to patients by email and SMS without staff action, and shows skipped or failed reminders on the appointment for clinic staff.
+- Patient response handling: Lets patients confirm, cancel or reschedule an appointment directly from a reminder.
 
 ## Architecture Goals
 
-- AG-001: Provide one shared booking calendar in which a dentist slot can never be given out twice, enforced by the database and not only by the screens: Double booking is the main failure the clinic wants to end, and the database constraint keeps it correct under concurrent use; serves NFR-004 and NFR-005.
-- AG-002: Provide a fast, always-on service for front-desk work, meeting the page-speed, availability and concurrent-user targets on a managed container platform: Front-desk staff depend on the system all day, so the owner's targets of 95% of pages under 2 seconds, 99.9% availability and 500 concurrent users must hold; serves NFR-001, NFR-002 and NFR-003.
-- AG-003: Protect patient data: check every request against the user's role, hold sign-in in the system itself, and protect data in transit and at rest: Patient records are sensitive and each role may reach only what it needs; serves NFR-006 and NFR-009.
-- AG-004: Make every screen work comfortably on a computer and on a phone and be accessible to all staff: Staff and patients use both device types, and accessibility is needed for all users; serves NFR-007 and NFR-008.
-- AG-005: Ensure appointment reminders are never silently lost: each ends in a recorded state, and problems are shown to the receptionist: A lost reminder leads to missed appointments and empty slots, and the receptionist must see failures to act on them; serves NFR-010.
-- AG-006: Keep clinical and financial records durable, recoverable after failure and retained as the retention rules require: Patient, treatment, prescription and billing records must survive failures and be kept for the required period; serves NFR-011 and NFR-014.
-- AG-007: Build a simple, maintainable system: a modular monolith with one module per business area, tested on every change, and observable through logs, an audit trail and alerts: A small clinic team must be able to maintain and change the system, including during the parallel run with the paper diary; serves NFR-013 and NFR-012.
+- AG-001: Extend the existing Dental Clinic Management System as a modular monolith, adding reminder and patient response modules without changing any existing functionality, records or module interfaces: The specification requires all existing functionality to keep working, consistent with the signed requirements and architecture. The settled modular monolith, Python backend and PostgreSQL decisions meet this with the least disruption. Serves NFR-062 and NFR-070.
+- AG-002: Send every due appointment reminder automatically by email and SMS, on time and only once per consented channel, at peak volume, and retry failed deliveries at most 3 times with increasing delay, recording each attempt and recording the delivery as failed against the appointment after the last attempt fails: Reminders must reach patients without staff action and without duplicates, and failed deliveries must be visible to clinic staff. This rests on the settled scheduled polling job, delivery attempt log with bounded retry, and AKS hosting decisions. Serves NFR-053, NFR-054, NFR-056, NFR-059 and NFR-060.
+- AG-003: Let patients confirm, cancel or reschedule an appointment only through signed single-use links tied to their reminder, exposing only that appointment, with minimum necessary detail, over encrypted channels: Patients act directly on reminders without accounts. The settled signed single-use link decisions for identity and response intake keep each response bound to one appointment and keep patient data protected. Serves NFR-063, NFR-064, NFR-065, NFR-066 and NFR-067.
+- AG-004: Keep the booking store consistent so that patient cancellations and reschedules never double-book a slot or break existing booking rules, even when they run alongside staff changes: Patient changes and staff changes write to the same existing booking records. The settled atomic conditional slot claim in PostgreSQL makes only one conflicting change succeed and keeps existing records intact. Serves NFR-061 and NFR-062.
+- AG-005: Handle patient contact details and channel consent in line with HIPAA and GDPR, sending reminders only on consented channels and retaining consent and contact records for 6 years: The owner settled HIPAA and GDPR as the governing rules, with a 6-year retention period, so lawful contact depends on recorded per-channel consent. Serves NFR-065, NFR-066 and NFR-068.
+- AG-006: Keep the reminder job and the patient response page available 99.9% of each calendar month, excluding announced maintenance, and recover from failures with at most 15 minutes of data loss, service restored within 4 hours and no duplicate reminders: Missed or duplicated reminders and an unavailable response page undermine the feature. The settled AKS hosting, PostgreSQL persistence and polling job decisions support these availability and recovery targets. Serves NFR-057 and NFR-058.
+- AG-007: Make reminder and response activity observable to operators and clinic staff without exposing contact data, and keep the new modules separately testable and maintainable: Operators need to detect stalled polling runs and delivery failures, and the new modules must not disturb the existing system. This rests on the settled modular monolith, delivery attempt log and AKS decisions. Serves NFR-069 and NFR-070.
+- AG-008: Give patients a response page and reminder content that load within 2 seconds for 95% of requests, conform to WCAG 2.2 AA, and work on mobile browsers from 360 px wide with an initial page weight under 500 KB for slow connections: Patients respond from email and SMS on mobile devices, so the page must be quick, accessible and light. This rests on the settled React with TypeScript frontend and signed-link response intake decisions. Serves NFR-055, NFR-071 and NFR-072.
 
 ## Architecture Decisions Summary
 
 | ID | Decision | Choice | Rationale | Alternatives rejected |
 |----|----------|--------|-----------|-----------------------|
-| AD-001 | Architecture style | Modular monolith | Fits one shared booking calendar, the 99.9% availability and 500 concurrent users target with a few instances behind a load balancer, and a small clinic team. Reminders can run as a background job inside the same codebase. (the owner's choice) | Microservices: Booking and billing consistency spans services, which makes preventing double booking harder; Serverless, event-driven functions: Cold starts can threaten the 2 s page target |
-| AD-002 | Frontend technology | Django server-rendered templates with htmx | Matches the chosen Django modular monolith and the server-rendered print page. Responsive layout is achieved with CSS. A unique-constraint booking conflict can be shown straight from the server response. (the owner's choice) | React with Next.js: Second runtime and build pipeline besides Django; Vue 3: Separate build and deployment from Django |
-| AD-003 | Backend technology | Python with Django | Django's apps map to modules in a modular monolith, and its permissions cover role limits. 500 concurrent users is within reach with normal scaling. (the owner's choice) | Java with Spring Boot: More boilerplate and heavier memory use; C# with ASP.NET Core: Needs .NET skills on the team |
-| AD-004 | Database technology | PostgreSQL (self-managed or managed on Google Cloud, e.g. Cloud SQL) | Meets the no-double-booking target through the chosen unique constraint. Relational entities (patient, appointment, bill, payment) fit well. Handles 500 concurrent users and 99.9% availability with a managed high-availability instance. (the owner's choice) | MySQL (managed on Google Cloud, e.g. Cloud SQL): Fewer advanced Django-specific database features than PostgreSQL |
-| AD-005 | Cloud platform and hosting | Managed container platform on Google Cloud Run | Suits the chosen modular monolith with Django: one deployable unit, managed scaling, and the 99.9% availability target with minimum instances and a managed database. Keeps operating effort low for a clinic. (the owner's choice) | Managed Kubernetes on Amazon EKS: Cluster upgrades are needed because each version has an end of support date, and 1.31 support ended 26 Nov 2026; Managed container platform on AWS Fargate (ECS): Platform versions are deprecated on a schedule and need updating |
-| AD-006 | Identity and authentication | Accounts held by the system itself (Django built-in authentication) | Fits a small clinic with a handful of roles and Django already chosen. Role limits can be built on the same user records. Supports 500 concurrent users with shared sessions in the database. (the owner's choice) | Managed identity provider with OpenID Connect: Recurring cost and a third-party dependency; Organisation single sign-on over SAML: Patients are not covered by a staff directory |
-| AD-007 | Prevention of double booking under concurrent use | Database unique constraint on dentist and slot | Meets FR-008 and the no-double-booking target directly. It stays correct with 500 concurrent users and several Cloud Run instances, and it keeps the single shared calendar consistent during the parallel run. (the owner's choice) | Transactional row locking in Django: Relies on every code path using the lock; a missed path can double-book; Optimistic versioning with retry: Retry logic adds code |
-| AD-008 | Role permission enforcement | Django role-permission enforcement (application-layer) | Application-layer role-permission enforcement using Django's built-in auth and permission checks (decorators, per-view checks, and model-level permissions). (the owner's choice) | ABAC policy evaluation (rules engine): Adds architectural complexity and another component to maintain; Middleware + DB-driven permissions: Middleware can become a bottleneck or complex if many exceptions are needed |
-| AD-009 | Reminder sending and retry | Database-backed outbox with a scheduled worker | Meets FR-012, FR-013 and FR-015 with the Reminder entity as the record. It adds no new infrastructure on Cloud Run and handles the load of 500 concurrent users. (the owner's choice) | Celery task queue with a broker: Needs a broker such as Redis and an always-on worker container; Managed task queue (Google Cloud Tasks): Ties the design to Google Cloud |
-| AD-010 | Prescription printing hand-off | Browser print of a server-rendered prescription page | Cloud Run cannot reach a printer on the clinic network, so printing from the dentist's own device suits FR-022. FR-023 is met by saving first and asking the dentist to confirm the print, with a failed or unconfirmed print flagged and a reprint available. (the owner's choice) | Server-generated PDF downloaded and printed by the dentist: Extra PDF library and generation step to maintain; Print agent on the clinic network with a job queue: Extra software to install and maintain at the clinic |
-| AD-011 | Move from paper diary to the app | Staff-entered migration through a Django import tool | Suits the side-by-side period: imports can be re-run as the diary changes, and the booking rules check every row against the single shared calendar. (the owner's choice) | Manual re-entry through the app's own screens: Slow for many patients and appointments; Phased migration: patients by import, appointments entered live: Needs discipline to enter every new booking in both places |
+| AD-001 | Architecture style | Modular monolith extending the existing system | The specification requires all existing functionality to keep working and to stay consistent with the signed requirements and architecture, and the new modules update existing booking records directly; adding modules within the existing system meets this with the least disruption. | Event-driven extension with a separate reminder service: Requires changes to the existing system to publish events; Serverless functions alongside the existing system: Splits the system across two runtime models |
+| AD-002 | Frontend technology | React: React.js with TypeScript, deployed as a responsive web application | Fits only if the existing system already uses React. Otherwise it introduces a new frontend stack, against the constraints to preserve existing functionality and stay consistent with the architecture. (the owner's choice) | Django server-rendered templates: Fits only if the existing system's frontend is Django or a similar server-rendered stack |
+| AD-003 | Backend technology | Python | (the owner's choice) | Same language and framework as the existing system (to be confirmed): Cannot be named until the owner confirms the existing stack; Java with Spring Boot: Breaks the modular monolith choice unless the existing system already uses Java |
+| AD-004 | Database technology | PostgreSQL (Azure Database for PostgreSQL flexible server) | The appointment, patient consent and contact entities are relational. The chosen atomic conditional slot claim and the delivery-attempt log need transactional guarantees. PostgreSQL provides these as a maintained managed service on the chosen Azure platform. If the existing system already uses a supported relational engine, the constraints to preserve existing functionality and stay consistent with the signed architecture would favour keeping that engine. | MySQL (Azure Database for MySQL flexible server): The 8.0 series reached end of life in April 2026, so an upgrade to a newer 8.x line is required; MongoDB: Consistency across appointment, consent and slot documents needs multi-document transactions or careful modelling |
+| AD-005 | Cloud platform and hosting | Microsoft Azure with Azure Kubernetes Service (AKS) | Suits the Python modular monolith, but only fits the preservation constraints if the system already runs on Azure or a migration is accepted. (the owner's choice) | Keep the existing system's current hosting: The hosting is unknown until the owner confirms it; AWS with Amazon EKS: Means migrating the existing system if it is hosted elsewhere |
+| AD-006 | Identity and authentication | Existing system sign-in for staff plus signed single-use links for patients | The specification requires existing functionality and the signed architecture to keep working unchanged, and it has patients act directly on email and SMS reminders. Keeping the existing staff sign-in and verifying patients through signed single-use reminder links meets both requirements without adding accounts or extra steps. | Microsoft Entra ID for staff and Microsoft Entra External ID for patients over OpenID Connect: Replaces or alters the existing staff sign-in, which conflicts with preserving existing functionality; Existing system sign-in for staff plus one-time passcode verification for patients: Sends an extra message for each response, which raises SMS cost |
+| AD-007 | How upcoming appointments are found and reminders are started | Scheduled polling job | The specification requires reminders sent automatically without staff action (FR-052, FR-053) while existing functionality stays unchanged; a scheduled check reads appointment data without modifying existing booking flows and covers appointments from every path, including those booked before the feature. | Booking-event scheduled reminders: Requires changing existing booking, cancel and move code to emit events, which touches existing functionality |
+| AD-008 | How patient responses from a reminder reach the system | Signed single-use links to a response page in the existing system | Signed single-use links handle confirm, cancel and reschedule from both email and SMS reminders through one path. They reuse the owner's chosen patient sign-in approach and the existing modular monolith, and they let FR-058 rejections happen before any appointment changes. | SMS keyword replies through the SMS provider's inbound webhook: Reschedule needs a link or a back-and-forth SMS exchange; Inbound email reply parsing: Free-text parsing is error-prone |
+| AD-009 | Recording and retrying failed reminder deliveries | Delivery attempt log with bounded automatic retry | FR-056 and FR-057 require failed email and SMS deliveries to be visible against the appointment. An attempt log with bounded retry records that clearly, recovers from transient provider errors, and stays inside the chosen Python modular monolith without adding infrastructure. | Record failure only, no automatic retry: Brief provider outages leave patients unreminded; Queue-based delivery with dead-letter recording: Adds a queue to operate alongside the monolith |
+| AD-010 | Keeping time slots consistent when appointments are cancelled or moved | Atomic conditional slot claim in the booking store | The conditional slot claim makes the availability check and the slot change one step, so when two changes conflict only one succeeds. The other is rejected as FR-069 requires, and the existing booking records stay consistent as FR-061 and FR-064 require. | Pessimistic row locking on the slot before a change: Waiting transactions can slow booking under load; Serialized change queue per clinic: Adds a queue and worker to operate |
+| AD-011 | Rules that govern patient contact details and channel consent | HIPAA and GDPR, with consent and contact records retained 6 years | (the owner's choice) | GDPR (EU) or UK GDPR with ePrivacy/PECR rules for electronic messages: Needs a documented lawful basis and retention schedule per data type; HIPAA with TCPA and CAN-SPAM for reminder messaging (United States): Requires business associate agreements with email and SMS providers; Follow the existing system's signed privacy and retention rules: Depends on those rules covering per-channel messaging consent, which is not confirmed |
 
 ## Non-Functional Requirements
 
-Waived by the owner: not neded
+- NFR-053: [INFERRED] System MUST run the reminder polling job at least every 15 minutes and hand each due reminder to the email or SMS service within 15 minutes of its due time.
+  Basis (inferred, to confirm): Derived from the settled scheduled polling job decision; a 15-minute cycle keeps a reminder close to its due time without heavy load on the booking database.
+- NFR-054: [UNCLEAR] System MUST send each email and SMS reminder at the lead time the owner sets ahead of the appointment start, measured from the appointment start time.
+  Basis: The specification requires automatic reminders (FR-052, FR-053) through the settled polling job (AD-007) but leaves the lead time open.
+- NFR-055: [INFERRED] System MUST load the patient response page and apply a confirm, cancel or reschedule within 2 seconds for 95% of requests, and list available reschedule slots within 3 seconds for 95% of requests.
+  Basis (inferred, to confirm): Derived from the settled responsive React web response page reached from a reminder link; the owner gave no user count, so common web response limits for an interactive page are proposed.
+- NFR-056: [INFERRED] System MUST finish sending all reminders due in a polling run within that run at twice the clinic's highest daily appointment volume, by scaling reminder workers out on AKS, without slowing existing booking functions.
+  Basis (inferred, to confirm): Derived from the settled AKS hosting and polling job decisions; the owner gave no scale, so headroom of twice the peak daily volume is proposed.
+- NFR-057: [INFERRED] System MUST keep the patient response page and the reminder job available 99.9% of each calendar month, excluding announced maintenance.
+  Basis (inferred, to confirm): Derived from the settled Azure hosting: AKS with its uptime SLA (99.95%) and Azure Database for PostgreSQL flexible server publish availability above 99.9%.
+- NFR-058: [INFERRED] System MUST recover from a failure with at most 15 minutes of appointment, reminder and response data lost (RPO) and service restored within 4 hours (RTO), and send no reminder twice after recovery.
+  Basis (inferred, to confirm): Derived from the settled Azure Database for PostgreSQL flexible server, whose automatic backups support point-in-time restore well within a 15-minute loss window.
+- NFR-059: [INFERRED] System MUST retry a failed email or SMS delivery at most 3 times with increasing delay, log every attempt, and record the delivery as failed against the appointment after the last attempt fails.
+  Basis (inferred, to confirm): Derived from the settled delivery attempt log with bounded automatic retry decision, which states no retry count; 3 attempts is proposed.
+- NFR-060: System MUST send no more than one reminder per appointment on each consented channel, across polling runs, restarts and parallel workers.
+  Basis: Rests on the one-reminder-per-channel assumption and the settled polling job and delivery retry decisions (AD-007, AD-009).
+- NFR-061: System MUST claim time slots atomically and conditionally in the booking store, so that no slot is booked twice when a patient cancellation or reschedule runs alongside a staff booking change.
+  Basis: Rests on the settled atomic conditional slot claim decision (AD-010) and PostgreSQL transactional guarantees (AD-004).
+- NFR-062: System MUST keep all existing Dental Clinic Management System functionality working as before, so that staff actions produce the same outcomes and existing appointment and patient records stay unchanged except for the status changes patient responses make.
+  Basis: Rests on the specification's constraint to preserve existing functionality, the owner's note and the settled modular monolith decision (AD-001).
+- NFR-063: [INFERRED] System MUST accept a patient response only through a cryptographically signed link that is tied to the reminder for that patient's appointment, applies at most one response and expires no later than the appointment start time, and reject any other response with no change to any appointment.
+  Basis (inferred, to confirm): Derived from the settled signed single-use link decision; expiry at appointment start is proposed because a response after that time cannot act on the appointment.
+- NFR-064: System MUST show skipped and failed reminder records only to clinic staff signed in through the existing system sign-in, and limit each patient link to the appointment it was sent for.
+  Basis: Rests on the settled identity decision of existing staff sign-in plus signed single-use patient links (AD-006).
+- NFR-065: [INFERRED] System MUST limit reminder messages and the patient response page to the appointment date, time, clinic and response options, with no clinical details.
+  Basis (inferred, to confirm): HIPAA, which the owner named, requires disclosing only the minimum necessary health information, and SMS and email are not secure channels.
+- NFR-066: [INFERRED] System MUST encrypt all traffic to the response page, the database and the email and SMS services with TLS 1.2 or later, and encrypt stored appointment, consent and contact data at rest with AES-256.
+  Basis (inferred, to confirm): HIPAA and GDPR, which the owner named, require protecting patient data in transit and at rest; Azure Database for PostgreSQL flexible server encrypts storage with AES-256.
+- NFR-067: [INFERRED] System MUST meet OWASP ASVS Level 2 for the patient response page and its endpoints.
+  Basis (inferred, to confirm): OWASP ASVS Level 2, the standard for applications that handle sensitive data, applies because the page is public and acts on patient appointments.
+- NFR-068: System MUST comply with HIPAA and GDPR for patient contact details and channel consent by sending reminders only on channels with recorded consent and retaining consent and contact records for 6 years.
+  Basis: Rests on the owner's settled regulation decision of HIPAA and GDPR with a 6-year retention period (AD-011).
+- NFR-069: [INFERRED] System MUST log every reminder send, skip, failed attempt and patient response with its appointment id and outcome, without writing email addresses or mobile numbers to logs, and alert operators when the polling job has not completed for two intervals or when delivery failures exceed 5% of attempts in an hour.
+  Basis (inferred, to confirm): Derived from the settled delivery attempt log and polling job decisions; contact details are kept out of logs under HIPAA and GDPR, which the owner named.
+- NFR-070: [INFERRED] System MUST keep the reminder and patient response modules separate within the monolith, change no existing module interface, and cover the new code with automated tests reaching at least 80% line coverage.
+  Basis (inferred, to confirm): Derived from the settled modular monolith extending the existing system and the constraint to preserve existing functionality.
+- NFR-071: [INFERRED] System MUST make the patient response page and the reminder email content conform to WCAG 2.2 AA.
+  Basis (inferred, to confirm): WCAG 2.2 AA is the accessibility standard for public apps, and patients of any ability use the response page.
+- NFR-072: [INFERRED] System MUST make the patient response page usable on current mobile browsers from 360 px wide, with an initial page weight under 500 KB so that it loads on slow mobile connections.
+  Basis (inferred, to confirm): Derived from the settled responsive React web app and SMS reminder links, which patients open on phones over mobile networks.
+
+- Open issue: The specification gives no lead time for sending a reminder ahead of the appointment (NFR-054); the clinic owner decides it.
 
 ## Data Requirements
 
-- DR-001: System MUST keep exactly one patient record per patient holding all their details and history, reject registration with incomplete input, and warn when a matching record already exists. Justified by AG-001.
-  Basis: Rests on the persistence decision AD-004 (PostgreSQL) and the Django backend AD-003, serving FR-001 to FR-004.
-- DR-002: System MUST store each appointment once, linking one patient, one dentist and one slot in the single shared booking calendar, with the states booked, changed and cancelled, and release the slot when the appointment is moved or cancelled. Justified by AG-002.
-  Basis: Rests on persistence AD-004 and the double-booking decision AD-007, serving FR-005 to FR-008.
-- DR-003: System MUST store each availability slot as a bookable time of one dentist, replace the dentist's bookable times when availability is saved, and flag to the dentist any change that affects an existing appointment. Justified by AG-003.
-  Basis: Rests on persistence AD-004 and booking concurrency AD-007, serving FR-009 to FR-011.
-- DR-004: System MUST store each reminder as a record of one appointment and one channel (SMS or email) in a database-backed outbox, end it as delivered, skipped or failed, keep failures and skips visible to the receptionist, and send no reminder for the original slot of a moved appointment. Justified by AG-004.
-  Basis: Rests on the outbox decision AD-009 and persistence AD-004, serving FR-012 to FR-016.
-- DR-005: System MUST record each treatment in one patient's history with the dentist and the date, show the history to the dentist, and reject an incomplete treatment entry without saving anything. Justified by AG-005.
-  Basis: Rests on persistence AD-004, serving FR-017 to FR-019.
-- DR-006: System MUST save each prescription in the patient's record, keep it saved when printing fails, reject an incomplete prescription, and print from a server-rendered prescription page. Justified by AG-005.
-  Basis: Rests on the print decision AD-010 and persistence AD-004, serving FR-020 to FR-023.
-- DR-007: System MUST create each bill for the treatments of one patient, carry its paid state so paid bills can be identified, and reject an invalid bill. Justified by AG-006.
-  Basis: Rests on persistence AD-004 and the owner's answer that billing is in the first release, serving FR-024, FR-026 and FR-027.
-- DR-008: System MUST record each payment as an amount against one bill, reject an invalid payment, and use the recorded payments to decide whether the bill is marked paid. Justified by AG-006.
-  Basis: Rests on persistence AD-004 and the owner's answer that payment tracking is in the first release, serving FR-025, FR-026 and FR-028.
-- DR-009: System MUST enforce a database unique constraint on dentist and slot so two concurrent bookings can never take the same slot, leave stored data unchanged when a write is refused or rejected, and run related writes such as moving an appointment in one transaction. Justified by AG-002, NFR-001.
-  Basis: Rests on decision AD-007 and the no-double-booking quality target, serving FR-008, FR-006 and FR-033.
-- DR-010: [UNCLEAR] System MUST keep patient, treatment, prescription, billing and reminder records for a retention period that the owner must confirm, including any legal minimum for clinical and financial records. Justified by AG-001.
-  Basis: No input states a retention period; it rests on persistence AD-004 and serves FR-002, FR-018, FR-020 and FR-024.
-- DR-011: [INFERRED] System MUST back up the database automatically with point-in-time recovery, a recovery point of at most 5 minutes and a restore within 1 hour, and test a restore at least once before cutover. Justified by NFR-002.
-  Basis (inferred, to confirm): Derived from the owner's 99.9% availability answer (about 43 minutes of downtime a month) and the managed PostgreSQL on Google Cloud decision.
-- DR-012: System MUST apply schema changes through versioned Django migrations that run at deploy time without losing data, and load existing paper-diary data with a staff-entered Django import tool during the parallel-running weeks before the set cutover date, under the same uniqueness and validation rules as normal entry. Justified by AG-007.
-  Basis: Rests on the migration decision AD-011, the Django backend AD-003 and the parallel-running constraint, serving FR-001, FR-005 and FR-008.
-
-- Open issue: The specification gives no retention period for patient, treatment, prescription, billing and reminder records, nor any legal minimum; the owner decides it (DR-010).
+- DR-035: System MUST store each appointment record with its patient, time slot and status (booked, confirmed, cancelled or moved), and write every status change made from a reminder response to the existing appointment booking records where clinic staff see it.
+  Basis: Rests on the modular monolith (AD-001) and PostgreSQL persistence (AD-004) decisions, and serves FR-059, FR-061, FR-064 and FR-066, which require reminder responses to update the booking records staff use.
+- DR-036: System MUST record patient consent per patient and per channel (email, SMS), with its consent state and the time it was recorded, and send a reminder only on a channel whose consent is recorded as given at send time.
+  Basis: Rests on the settled HIPAA and GDPR consent rules (AD-011) and PostgreSQL persistence (AD-004), and serves FR-054 and FR-055, which skip reminders on channels without consent.
+- DR-037: System MUST hold the patient's email address and mobile number on file, and skip the reminder on a channel whose address or number is missing or unusable, recording the skip reason against the appointment.
+  Basis: Rests on the settled contact regulation decision (AD-011) and PostgreSQL persistence (AD-004), and serves FR-054 and FR-055, which require skipped reminders to be recorded with their reason.
+- DR-038: System MUST retain patient consent and contact records for 6 years, as HIPAA and GDPR require.
+  Basis: Rests on the owner's settled decision AD-011, which sets HIPAA and GDPR with a 6-year retention of consent and contact records.
+- DR-039: System MUST write a delivery attempt log entry for every reminder against its appointment and channel, recording whether it was sent, skipped or failed, the skip or failure reason, the attempt count and the time, and record a delivery as failed, visible to clinic staff, when it still fails after the bounded automatic retries.
+  Basis: Rests on the settled delivery attempt log with bounded automatic retry (AD-009) and PostgreSQL persistence (AD-004), and serves FR-052 to FR-057.
+- DR-040: System MUST enforce, by a uniqueness constraint in the store, at most one reminder per appointment per consented channel, so that a repeated run of the polling job never sends a second reminder.
+  Basis: Rests on the settled scheduled polling job (AD-007) and PostgreSQL persistence (AD-004), and serves FR-052 and FR-053.
+- DR-041: System MUST store each signed response link tied to the reminder and appointment it was sent for, accept each link at most once, and reject a response whose link is unknown, already used or not tied to that appointment without changing any appointment.
+  Basis: Rests on the settled signed single-use response links (AD-008), patient identity approach (AD-006) and PostgreSQL persistence (AD-004), and serves FR-058, FR-060 and FR-067.
+- DR-042: System MUST allow a time slot to be held by at most one appointment, release the slot on cancellation, claim the new slot and release the original slot of a reschedule in one atomic conditional operation, and leave the original appointment unchanged when the claim fails or a booking rule is broken.
+  Basis: Rests on the settled atomic conditional slot claim (AD-010) and PostgreSQL persistence (AD-004), and serves FR-061 to FR-065 and FR-069.
+- DR-043: [INFERRED] System MUST keep delivery attempt log entries and response link records for as long as the appointment record they belong to is kept in the existing system.
+  Basis (inferred, to confirm): Derived from the constraint that the feature stays consistent with the existing system, which keeps appointment records.
+- DR-044: [INFERRED] System MUST cover appointment, consent, contact, delivery log and response link data with automated database backups with point-in-time restore, retained for at least 7 days, with a recovery point objective of 15 minutes or less and a recovery time objective of 4 hours or less.
+  Basis (inferred, to confirm): Derived from the automated backups and point-in-time restore that Azure Database for PostgreSQL flexible server provides, the settled database.
+- DR-045: [INFERRED] System MUST apply schema changes for reminders and patient responses as versioned, additive migrations that leave existing appointment and patient records unchanged and keep every existing staff action producing the same outcome as before.
+  Basis (inferred, to confirm): Derived from the constraints that existing Dental Clinic Management System functionality keeps working and that changes to it are out of scope.
 
 ## AI Consideration
 
@@ -84,173 +117,177 @@ Waived by the owner: not neded
 
 | Layer | Technology | Version | Justification (NFR/DR/AIR) | Alternative rejected |
 |-------|------------|---------|----------------------------|----------------------|
-| Frontend | Django server-rendered templates with htmx | Not stated | NFR-001, NFR-007, NFR-008, TR-003 | React with Next.js; Vue 3: React with Next.js adds a second runtime and build pipeline besides Django; Vue 3 needs a separate build and deployment from Django. |
-| Backend | Python with Django | Not stated | NFR-013, NFR-006, TR-002, TR-007, TR-008 | Java with Spring Boot; C# with ASP.NET Core: Spring Boot brings more boilerplate and heavier memory use; ASP.NET Core needs .NET skills on the team. |
-| Database | PostgreSQL (self-managed or managed on Google Cloud, e.g. Cloud SQL) | Not stated | NFR-004, NFR-011, DR-009, TR-004, TR-005, TR-014 | MySQL (managed on Google Cloud, e.g. Cloud SQL): Fewer advanced Django-specific database features than PostgreSQL. |
-| Infrastructure | Google Cloud Run (managed container platform) | managed service, no version | NFR-001, NFR-002, NFR-003, TR-006 | Managed Kubernetes on Amazon EKS; AWS Fargate (ECS): EKS needs cluster upgrades because each version has an end-of-support date; Fargate platform versions are deprecated on a schedule and need updating. |
+| Frontend | React.js with TypeScript (responsive web application) | Not stated | TR-052, NFR-055, NFR-071, NFR-072, NFR-065 | Django server-rendered templates: Fits only if the existing system's frontend is Django or a similar server-rendered stack |
+| Backend | Python | Not stated | TR-050, TR-051, TR-058, NFR-062, NFR-070 | Java with Spring Boot: Breaks the modular monolith choice unless the existing system already uses Java |
+| Database | PostgreSQL (Azure Database for PostgreSQL flexible server) | 18.7 | TR-053, TR-060, TR-062, DR-035, DR-036, DR-037, DR-039, DR-040, DR-041, DR-042, DR-044, NFR-061, NFR-066, NFR-058 | MySQL (Azure Database for MySQL flexible server): The 8.0 series reached end of life in April 2026, so an upgrade to a newer 8.x line is required |
+| Infrastructure | Microsoft Azure with Azure Kubernetes Service (AKS) | managed service, no version | TR-054, TR-055, TR-063, NFR-056, NFR-057, NFR-058 | AWS with Amazon EKS: Means migrating the existing system if it is hosted elsewhere |
 
 ### Technology Stack Validation
-- Page speed and concurrent users: Django server-rendered pages with htmx, running on Cloud Run with managed scaling, serve 95% of pages in under 2 seconds for 500 users at once, as NFR-001 and NFR-003 require.
-- Availability: Cloud Run with minimum instances and a managed PostgreSQL high-availability instance meets the 99.9% availability target of NFR-002.
-- No double booking: A PostgreSQL unique constraint on dentist and slot, driven by Django, keeps each slot to one appointment across all instances, serving NFR-004, DR-009 and DR-002.
-- Access control and data protection: Django built-in authentication and application-layer role permissions on every request, served over TLS 1.2 or higher, meet NFR-006 and NFR-009.
-- Responsive and accessible interface: Server-rendered templates with a CSS responsive layout serve screens from 320 CSS pixels up and target WCAG 2.2 AA, meeting NFR-007 and NFR-008.
-- Durability and recovery: PostgreSQL with automated backups and point-in-time recovery meets the recovery targets of NFR-011 and DR-011 and the record durability of DR-005 to DR-008.
-- Maintainability: One Django codebase with one app per business area, versioned migrations and tests on every change meet NFR-013 and DR-012.
+- Preserve existing functionality: The Python backend and the React with TypeScript frontend add the reminder and patient response modules inside the existing modular monolith (TR-050, TR-051, TR-052). Schema changes are versioned, additive PostgreSQL migrations (TR-062, DR-045). Existing staff actions and records therefore stay unchanged (NFR-062, NFR-070).
+- Timely, single and retried reminder delivery: The scheduled polling job on Azure Kubernetes Service runs at least every 15 minutes and scales reminder workers out horizontally (TR-054, TR-055, NFR-053, NFR-056). A PostgreSQL uniqueness constraint allows one reminder per appointment per consented channel (DR-040, NFR-060). The PostgreSQL delivery attempt log records up to 3 retries with increasing delay (TR-059, NFR-059, DR-039).
+- Slot consistency: Each cancel and reschedule is one atomic conditional slot claim in a single PostgreSQL transaction, so no slot is booked twice (TR-060, NFR-061, DR-042).
+- Availability and recovery: The response service runs with multiple replicas on Azure Kubernetes Service, toward 99.9% monthly availability (TR-054, NFR-057). Azure Database for PostgreSQL flexible server provides point-in-time backups kept at least 7 days, with an RPO of 15 minutes or less and an RTO of 4 hours or less (TR-053, DR-044, NFR-058).
+- Security and privacy (HIPAA and GDPR): Traffic uses TLS 1.2 or later, and stored appointment, consent and contact data is encrypted at rest with AES-256 on Azure Database for PostgreSQL (TR-053, TR-056, TR-057, NFR-066). Patients act only through signed single-use links stored in PostgreSQL (TR-061, DR-041, NFR-063, NFR-064, NFR-067). Consent and contact records are kept for 6 years (DR-036, DR-038, NFR-068).
+- Patient response page performance and accessibility: The React with TypeScript response page responds within 2 seconds for 95% of requests and lists reschedule slots within 3 seconds for 95% of requests (NFR-055). It works from 360 px wide with an initial page weight under 500 KB (NFR-072) and conforms to WCAG 2.2 AA (TR-052, NFR-071).
+- Observability and testability: The workers and response service on Azure Kubernetes Service emit structured logs and metrics without contact data (TR-063, NFR-069). An automated pipeline reaches at least 80% line coverage on the new code and runs regression tests of existing staff booking actions before deploying to Azure Kubernetes Service (TR-064, NFR-070).
 
-- Open issue: the specification gives no version for Django server-rendered templates with htmx (frontend); the platform owner decides it
-- Open issue: the specification gives no version for Python with Django (backend); the platform owner decides it
-- Open issue: the specification gives no version for PostgreSQL (self-managed or managed on Google Cloud, e.g. Cloud SQL) (database); the platform owner decides it
+- Open issue: the specification gives no version for React.js with TypeScript (responsive web application) (frontend); the platform owner decides it
+- Open issue: the specification gives no version for Python (backend); the platform owner decides it
 
 ## Technical Requirements
 
-- TR-001: System MUST run as one deployable modular monolith with one module per business area (patients, appointments and availability, reminders, treatments and prescriptions, billing, dashboard, access), where modules do not read each other's tables. Justified by NFR-013, AG-007.
-  Basis: Implements the settled modular monolith architecture style (AD-001).
-- TR-002: System MUST implement the backend in Python with Django, holding the business rules, validation and rejection of invalid input for patients, appointments, treatments, prescriptions, bills and payments. Justified by NFR-013, DR-001, DR-005, DR-007, DR-008.
-  Basis: Implements the settled backend technology and architecture style (AD-003, AD-001).
-- TR-003: System MUST build the user interface from Django server-rendered templates with htmx, in a responsive layout that works on computer and phone screens and meets WCAG 2.2 AA. Justified by NFR-007, NFR-008, NFR-001, AG-004.
-  Basis: Implements the settled frontend technology (AD-002) and the responsive and accessibility targets.
-- TR-004: System MUST store all core data (patient records, appointments, availability slots, treatments, prescriptions, bills, payments, reminders) in PostgreSQL, self-managed or managed on Google Cloud such as Cloud SQL, using transactions for related writes. Justified by DR-009, DR-001, DR-002, DR-003, DR-005, DR-006, DR-007, DR-008, DR-004.
-  Basis: Implements the settled database technology (AD-004) for the data requirements.
-- TR-005: System MUST prevent double booking with a database unique constraint on dentist and slot, rejecting any booking or move that violates it and leaving stored data unchanged. Justified by NFR-004, DR-009, DR-002, AG-001.
-  Basis: Implements the settled double-booking prevention decision (AD-007) and the no-double-booking target.
-- TR-006: System MUST run as containers on the managed Google Cloud Run platform, so that the 500 concurrent users, 95% of pages under 2 seconds and 99.9% availability targets are met by platform scaling and managed operation. Justified by NFR-002, NFR-003, NFR-001, AG-002.
-  Basis: Implements the settled hosting decision (AD-005) for the owner's performance and availability targets.
-- TR-007: System MUST authenticate users with accounts held by the system itself using Django built-in authentication, with hashed passwords and expiring sessions, served only over TLS 1.2 or higher. Justified by NFR-009, NFR-006, AG-003.
-  Basis: Implements the settled identity decision (AD-006) and the security target NFR-009.
-- TR-008: System MUST enforce role access in the application layer with Django role permissions on every request for the Receptionist, Dentist, Administrator and Patient roles, reporting a refused attempt to the user and changing no data. Justified by NFR-006, AG-003.
-  Basis: Implements the settled role permission enforcement decision (AD-008).
-- TR-009: System MUST write reminders to a database-backed outbox and send them from a scheduled worker that retries, records each as delivered, skipped or failed, and loses none when the worker restarts. Justified by NFR-010, DR-004, AG-005.
-  Basis: Implements the settled reminder outbox decision (AD-009).
-- TR-010: System MUST send reminders from the worker through an SMS gateway and an email service, each behind a replaceable adapter, with the providers to be chosen by the owner. Justified by NFR-010, DR-004.
-  Basis: Reflects the owner's SMS and email channel choice with providers not yet chosen.
-- TR-011: System MUST print a prescription from the browser using a server-rendered prescription page, keep the prescription saved, and tell the dentist when printing fails. Justified by DR-006.
-  Basis: Implements the settled prescription printing decision (AD-010).
-- TR-012: System MUST apply database schema changes through versioned Django migrations that run at deploy time without losing data. Justified by DR-012, NFR-013.
-  Basis: Implements the schema change approach of DR-012 on the Django backend.
-- TR-013: System MUST load paper-diary data through a staff-run Django import tool during the parallel-running weeks before the set cutover date, applying the same validation and uniqueness rules as normal entry. Justified by DR-012, NFR-004, AG-001.
-  Basis: Implements the settled staff-entered migration decision (AD-011).
-- TR-014: System MUST back up the PostgreSQL database automatically with point-in-time recovery and test a restore before cutover, to meet the planned backup and recovery targets. Justified by NFR-011, DR-011, AG-006.
-  Basis: Implements the durability and recovery targets on the chosen database and hosting.
-- TR-015: System MUST write structured logs and an audit trail of changes to patient, appointment, treatment and billing data, and raise a Google Cloud monitoring alert when the error rate exceeds 2% over 5 minutes. Justified by NFR-012, AG-007.
-  Basis: Implements the observability target NFR-012 on Google Cloud.
-- TR-016: System MUST run automated tests on every change and require them to pass before a container image is deployed to Cloud Run. Justified by NFR-013, AG-007.
-  Basis: Implements the testing and deployment gate of NFR-013.
-- TR-017: System MUST provide the administrative dashboard as a Django page for the Administrator role only, reading clinic activity and the double-booked slot count from PostgreSQL and showing an unavailable notice instead of a wrong figure. Justified by NFR-005, NFR-006.
-  Basis: Implements the first-release administrative dashboard with role-limited access.
+- TR-050: System MUST add the reminder module and the patient response module as separate modules inside the existing Dental Clinic Management System modular monolith, calling existing booking logic through its current interfaces and changing no existing module interface. Justified by NFR-062, NFR-070, DR-045.
+  Basis: Implements the settled modular monolith architecture style (AD-001) so that existing functionality, records and module interfaces stay unchanged.
+- TR-051: System MUST implement the reminder module, the patient response handling and their background processing in Python, within the existing system's backend. Justified by NFR-070, NFR-062.
+  Basis: Implements the settled Python backend decision (AD-003) within the modular monolith (AD-001) for automatic reminders and patient confirm, cancel and reschedule handling.
+- TR-052: System MUST build the patient response page in React with TypeScript as part of the existing responsive web application, offering confirm, cancel and reschedule with reschedule slot selection. Justified by NFR-055, NFR-071, NFR-072, NFR-065.
+  Basis: Implements the settled React with TypeScript frontend decision (AD-002) and the signed-link response page (AD-008), meeting the response time, accessibility, mobile and minimum-detail targets.
+- TR-053: System MUST store appointment status changes, consent, contact details, the delivery attempt log, one-reminder uniqueness and response link records in the existing PostgreSQL database on Azure Database for PostgreSQL flexible server, with encryption at rest and automated point-in-time backups enabled. Justified by DR-035, DR-036, DR-037, DR-039, DR-040, DR-041, DR-044, NFR-066, NFR-058.
+  Basis: Implements the settled PostgreSQL persistence decision (AD-004) for the reminder and response data, together with its encryption and recovery requirements.
+- TR-054: System MUST run the reminder workers and the patient response service as containers on Azure Kubernetes Service, with the response service running multiple replicas and the reminder workers scaling out horizontally. Justified by NFR-057, NFR-056, NFR-058.
+  Basis: Implements the settled Azure Kubernetes Service hosting decision (AD-005) to meet the availability, peak-volume and recovery targets.
+- TR-055: System MUST find due appointments with a scheduled polling job on AKS that runs at least every 15 minutes. The job selects each appointment within the owner-set lead time, checks recorded consent and contact details per channel, and claims one reminder per appointment per channel through the database uniqueness constraint before handing it to the email or SMS service. Justified by NFR-053, NFR-054, NFR-060, NFR-068, DR-040, DR-036, DR-037.
+  Basis: Implements the settled scheduled polling trigger (AD-007) under the HIPAA and GDPR consent rules (AD-011), so reminders go out on time, once and only on consented channels.
+- TR-056: System MUST send email reminders through the email service over TLS 1.2 or later, with each message carrying only the appointment date, time, clinic and signed response link, and write the service's delivery result for each attempt to the delivery attempt log. Justified by NFR-059, NFR-066, NFR-065, DR-039.
+  Basis: Implements the email channel under the settled delivery attempt log (AD-009) and signed-link response decisions (AD-008), meeting the encryption and minimum-detail targets.
+- TR-057: System MUST send SMS reminders through the SMS service over TLS 1.2 or later, with each message carrying only the appointment date, time, clinic and signed response link, and write the service's delivery result for each attempt to the delivery attempt log. Justified by NFR-059, NFR-066, NFR-065, DR-039.
+  Basis: Implements the SMS channel under the settled delivery attempt log (AD-009) and signed-link response decisions (AD-008), meeting the encryption and minimum-detail targets.
+- TR-058: System MUST apply every confirm, cancel and reschedule through the existing Dental Clinic Management System booking logic and records, applying the same booking rules as staff changes and showing the resulting status where clinic staff already see appointments. Justified by NFR-062, DR-035.
+  Basis: Implements the settled modular monolith (AD-001) and response intake (AD-008) decisions so that patient responses produce the same outcomes as staff actions.
+- TR-059: System MUST retry a failed email or SMS delivery at most 3 times with increasing delay, write each attempt to the delivery attempt log, and record the delivery as failed against the appointment for clinic staff after the last attempt fails. Justified by NFR-059, DR-039.
+  Basis: Implements the settled delivery attempt log with bounded automatic retry (AD-009).
+- TR-060: System MUST cancel and reschedule appointments with an atomic conditional slot claim in PostgreSQL, where a reschedule claims the new slot and releases the original in one transaction, and leave the original appointment unchanged when the claim fails or a booking rule is broken. Justified by NFR-061, DR-042.
+  Basis: Implements the settled atomic conditional slot claim (AD-010) on the settled PostgreSQL store (AD-004) so that no slot is double-booked.
+- TR-061: System MUST authenticate clinic staff through the existing system sign-in, and authenticate patients only by cryptographically signed single-use links tied to their reminder and appointment and expiring no later than the appointment start, with signing keys kept outside the code and images. Justified by NFR-063, NFR-064, NFR-067, DR-041.
+  Basis: Implements the settled identity decision (AD-006): existing staff sign-in plus signed single-use links for patients.
+- TR-062: System MUST apply schema changes for reminders and patient responses as versioned, additive PostgreSQL migrations run as part of each deployment, leaving existing appointment and patient records unchanged. Justified by DR-045, NFR-062.
+  Basis: Implements the additive migration requirement on the settled PostgreSQL store (AD-004) within the modular monolith (AD-001).
+- TR-063: System MUST emit structured logs and metrics from the reminder workers and response service on AKS. They cover every send, skip, failed attempt and response by appointment id, with no email addresses or mobile numbers. Alerts fire when polling misses two intervals or delivery failures exceed 5% of attempts in an hour. Justified by NFR-069.
+  Basis: Implements the observability and alerting target on the settled AKS deployment (AD-005) and the delivery failure handling (AD-009).
+- TR-064: [INFERRED] System MUST build the new modules through an automated pipeline that runs unit tests reaching at least 80% line coverage, plus regression tests of existing staff booking actions, before deploying container images to AKS. Justified by NFR-070, NFR-062.
+  Basis (inferred, to confirm): Derived from the maintainability and preserve-existing NFRs and the settled AKS deployment target.
 
-- Open issue: The SMS gateway and email service providers are not chosen; the owner must choose them.
-- Open issue: NFR-011 and DR-011 state different recovery point and recovery time targets for the database backup; the owner must confirm which applies.
+- Open issue: No input gives the reminder lead time before the appointment that the polling job in TR-055 uses (NFR-054); the clinic owner decides it.
 
 ## Domain Entities
 
-- Patient record: A patient's details and history kept in one record. Attributes: patient id (primary key), full name, date of birth, contact phone, contact email, registration date. Relationships: has many Appointments; has many Treatments; has many Prescriptions; has many Reminders through its Appointments.
-- Dentist availability slot: A bookable time of a dentist. Attributes: slot id (primary key), dentist id, start time, end time. Relationships: belongs to one dentist; has at most one Appointment; a unique constraint on dentist and slot prevents double booking (AD-007).
-- Appointment: A booked slot in the shared booking calendar. Attributes: appointment id (primary key), patient id, dentist id, slot reference (unique with dentist), status. Relationships: belongs to one Patient record; occupies one Dentist availability slot; has many Reminders; may lead to Treatments.
-- Treatment: A treatment recorded in a patient's record. Attributes: treatment id (primary key), patient id, dentist id, description, date performed. Relationships: belongs to one Patient record; has one Bill; may have Prescriptions.
-- Prescription: Written in a patient's record and printed. Attributes: prescription id (primary key), patient id, prescribing dentist id, content, written date, print status (confirmed, failed or unconfirmed). Relationships: belongs to one Patient record; may relate to one Treatment.
-- Bill: Created for a treatment and marked as paid. Attributes: bill id (primary key), treatment id, amount due, status (open or paid), created date. Relationships: belongs to one Treatment; has many Payments.
-- Payment: An amount recorded against a bill. Attributes: payment id (primary key), bill id, amount, payment date. Relationships: belongs to one Bill.
-- Reminder: A record of an appointment reminder marked delivered, skipped or failed; it is also the outbox record for the scheduled worker (AD-009). Attributes: reminder id (primary key), appointment id, scheduled send time, status (delivered, skipped or failed), attempt count. Relationships: belongs to one Appointment.
+- Appointment: A booked appointment in the existing Dental Clinic Management System that a patient can confirm, cancel or move. Its time slot changes through an atomic conditional slot claim (AD-010), and reminders for it are found by the scheduled polling job (AD-007). Attributes: appointment id (identifier), patient reference, clinic reference, time slot (start date and time), status (booked, confirmed, cancelled, moved), last status change timestamp. Relationships: belongs to one patient, whose Patient contact details hold the email address and mobile number reminders go to; reminders for it are gated by that patient's Patient consent per channel; has zero or more reminder delivery attempts recorded against it (AD-009).
+- Patient consent: The recorded consent of one patient per reminder channel. It gates whether email or SMS reminders are sent, and it is retained 6 years under the HIPAA and GDPR rules settled in AD-011. Attributes: consent id (identifier), patient reference, channel (email or SMS), consent given (yes or no), recorded timestamp, retention end date (6 years after recording, AD-011). Relationships: belongs to one patient; governs reminders sent for that patient's Appointments on its channel; applies to the matching channel in that patient's Patient contact details.
+- Patient contact details: The email address and mobile number on file for a patient, used to deliver appointment reminders. Retained 6 years under AD-011. Attributes: patient reference (identifier), email address, mobile number, last updated timestamp. Relationships: belongs to one patient; used as the delivery address for reminders about that patient's Appointments; each channel's use is gated by the patient's Patient consent for that channel.
 
-- Open issue: The specification gives no key attributes or relationships for the entities; those listed are proposed from what each entity represents, and the data owner confirms them.
+- Open issue: The specification names the Appointment, Patient consent and Patient contact details entities but not their fields, keys or relationships; the attributes and relationships listed here are proposed from what each entity represents and from the existing system's booking records, and the product owner with the existing system's data owner confirms them against the existing schema.
 
 ## Deployment Topology
 
-The system is a single Django modular monolith deployed as a container on Google Cloud Run, with PostgreSQL on Google Cloud (e.g. Cloud SQL) as its database. Reminders run as a scheduled worker inside the same codebase, and the browser on the user's device renders pages and prints prescriptions.
+The Dental Clinic Management System runs as a Python modular monolith on Microsoft Azure Kubernetes Service (AKS), with the new reminder and patient response modules inside it. Its data sits in a managed Azure Database for PostgreSQL flexible server, and patients use the React response page in their own browser.
 
 | Component | Where it runs | Scaling | Availability |
 |-----------|---------------|---------|--------------|
-| Django web application (modular monolith, including the import tool) | Google Cloud Run container service (AD-005) | Several instances behind the platform load balancer, scaled to support 500 users at once while keeping 95% of pages under 2 seconds (NFR-003, NFR-001); the instance count limits are (proposed) minimum instances above zero | 99.9% of the time (NFR-002) |
-| Reminder scheduled worker (database-backed outbox processor, same codebase) | Google Cloud Run, as a scheduled job of the same container image (AD-009, AD-005) | One run at a time per schedule, restart-safe so no reminder is lost (NFR-010) (proposed) | Reminder state survives a worker restart (NFR-010); the 99.9% target (NFR-002) applies to the platform it runs on (proposed) |
-| PostgreSQL database | Managed PostgreSQL on Google Cloud, e.g. Cloud SQL (AD-004) | Vertical sizing with a managed instance, sized for 500 users at once (NFR-003) (proposed) | 99.9% of the time (NFR-002) using a managed high-availability instance, with automatic backups and point-in-time recovery: at most 15 minutes of data lost and service restored within 4 hours (NFR-011) |
-| Web browser (htmx pages and printed prescription page) | The user's own computer or phone (AD-002, AD-010) | Per device | Not applicable: runs on the user's device |
+| Dental Clinic Management System modular monolith (existing modules plus the reminder and patient response modules and the response page endpoints) | Azure Kubernetes Service (AKS) cluster | Horizontal pod autoscaling of the application pods on AKS (proposed) | 99.9% of each calendar month for the patient response page, excluding announced maintenance (NFR-057); recovery with RPO of at most 15 minutes and RTO of at most 4 hours (NFR-058) |
+| Reminder polling job and reminder workers | Azure Kubernetes Service (AKS) cluster, as a scheduled job within the modular monolith | Runs at least every 15 minutes (NFR-053). Reminder workers scale out on AKS to finish all reminders due in a run within that run at twice the clinic's highest daily appointment volume, without slowing existing booking functions (NFR-056). | 99.9% of each calendar month, excluding announced maintenance (NFR-057); sends no reminder twice after recovery (NFR-058, NFR-060) |
+| Patient response web page (React with TypeScript) | Patient's web browser on their own device | Per device | Not applicable: runs on the user's device |
+| PostgreSQL database (booking store, consent, contact and delivery-attempt records) | Azure Database for PostgreSQL flexible server (managed service) | Vertical compute and storage scaling of the managed flexible server (proposed) | Zone-redundant high availability of the flexible server (proposed), meeting an RPO of at most 15 minutes and an RTO of at most 4 hours (NFR-058) |
 
-- Open issue: No planned item gives the Cloud Run minimum or maximum instance counts, or the database instance size; the proposed values for scaling the web application and the database must be confirmed by the owner or the infrastructure lead.
-- Open issue: The reminder worker's schedule frequency and its own availability target are not given; they are proposed from the hosting decision and must be confirmed by the owner.
+- Open issue: No planned item sets how the modular monolith's application pods scale on AKS. Horizontal pod autoscaling is proposed, and the owner confirms it.
+- Open issue: No planned item sets the scaling or the high-availability mode of the Azure Database for PostgreSQL flexible server. Vertical scaling and zone-redundant high availability are proposed, and the owner confirms them.
 
 ## Integration Architecture
 
 | Integration | Direction | Protocol | Auth | Failure handling |
 |-------------|-----------|----------|------|------------------|
-| SMS gateway (provider to be named) | Outbound | Provider API over HTTPS with TLS 1.2 or higher, called by the reminder worker through a replaceable adapter (provider API style not stated) | Not stated; depends on the provider the owner chooses | The worker reads reminders from the database outbox and retries failed sends. Each reminder ends as delivered, skipped or failed, and skipped or failed reminders are shown to the receptionist. No reminder is lost on a worker restart (NFR-010, TR-009). Retry count and backoff interval (proposed): 3 retries with exponential backoff, to be confirmed by the owner. |
-| Email service (provider to be named) | Outbound | Provider API or SMTP over TLS 1.2 or higher, called by the reminder worker through a replaceable adapter (exact protocol not stated) | Not stated; depends on the provider the owner chooses | Same outbox flow as the SMS gateway: retries, a recorded delivered, skipped or failed state, receptionist visibility of skipped or failed reminders, and no loss on worker restart (NFR-010, TR-009). Retry count and backoff (proposed): 3 retries with exponential backoff, to be confirmed by the owner. |
-| Printer (the dentist's own device, via browser print) | Outbound | Browser print of a server-rendered prescription page over HTTPS (TLS 1.2 or higher) | The dentist's signed-in Django session with the Dentist role permission | The prescription is saved before printing. The dentist is asked to confirm the print; a failed or unconfirmed print is flagged and a reprint is available (AD-010, TR-011). |
-| PostgreSQL database (self-managed or managed on Google Cloud, such as Cloud SQL) | Outbound from the application; the application reads and writes | PostgreSQL wire protocol with TLS 1.2 or higher (proposed, per OWASP ASVS level 2 in NFR-009) | Database credentials held by the application as deployment secrets (proposed); the Cloud Run to Cloud SQL connection follows the Google Cloud platform identity if Cloud SQL is used | Related writes use transactions. A write that violates the unique constraint is rejected and leaves data unchanged (TR-005). The database is backed up automatically with point-in-time recovery: at most 15 minutes of data lost and restore within 4 hours (NFR-011). The dashboard shows an unavailable notice instead of a wrong figure (TR-017). |
+| Email service (provider to be named) | Outbound: the reminder module sends reminders to the service. Delivery results return to the delivery attempt log (TR-056). | Provider HTTPS API over TLS 1.2 or later (NFR-066, TR-056); HTTPS API (proposed) | Provider API credential kept outside the code and container images, read at runtime by the AKS workloads (proposed, following the TR-061 key-handling rule) | Each failed delivery is retried at most 3 times with increasing delay, and every attempt is logged. After the last failure the delivery is recorded as failed against the appointment and shown to signed-in clinic staff (NFR-059, TR-059, AD-009). Operators are alerted when failures exceed 5% of attempts in an hour (NFR-069). A database uniqueness claim ensures no second reminder per channel (NFR-060). |
+| SMS service (provider to be named) | Outbound: the reminder module sends reminders to the service. Delivery results return to the delivery attempt log (TR-057). | Provider HTTPS API over TLS 1.2 or later (NFR-066, TR-057); HTTPS API (proposed) | Provider API credential kept outside the code and container images, read at runtime by the AKS workloads (proposed, following the TR-061 key-handling rule) | Each failed delivery is retried at most 3 times with increasing delay, and every attempt is logged. After the last failure the delivery is recorded as failed against the appointment and shown to signed-in clinic staff (NFR-059, TR-059, AD-009). Operators are alerted when failures exceed 5% of attempts in an hour (NFR-069). A database uniqueness claim ensures no second reminder per channel (NFR-060). |
+| Dental Clinic Management System booking logic and records | Inbound patient responses arrive through signed links to the response page (AD-008). The new modules then call the existing booking logic through its current interfaces (TR-050, TR-058). | Patient browser to response page over HTTPS with TLS 1.2 or later (NFR-066). In-process module calls inside the modular monolith (AD-001, TR-050). | Clinic staff use the existing system sign-in. Patients use cryptographically signed single-use links tied to their reminder and appointment, expiring no later than the appointment start (AD-006, TR-061, NFR-063). | An invalid, used or expired link is rejected with no change to any appointment (NFR-063). A reschedule whose atomic slot claim fails, or that breaks a booking rule, leaves the original appointment unchanged (TR-060, NFR-061). |
+| Azure Database for PostgreSQL flexible server | Outbound from the reminder workers and the patient response service on AKS | PostgreSQL protocol over TLS 1.2 or later (NFR-066, TR-053) | Azure managed identity of the AKS workloads through Microsoft Entra authentication for PostgreSQL (proposed) | An atomic conditional slot claim rolls back as one transaction on conflict (TR-060, AD-010). Automated point-in-time backups meet an RPO of 15 minutes and an RTO of 4 hours, with no duplicate reminder after recovery (TR-053, NFR-058). |
 
-- Open issue: The SMS gateway and email service providers are not chosen; the owner must name them, and their protocol and authentication are then fixed.
-- Open issue: Retry count (3) and exponential backoff for reminder sends are proposed here; the owner confirms them.
-- Open issue: Database connection details (TLS 1.2 or higher, credentials held as deployment secrets) are proposed from OWASP ASVS level 2; the owner confirms them, and also whether the database is self-managed or Cloud SQL.
+- Open issue: No input names the email service or the SMS service provider; the product owner names them.
+- Open issue: The provider API protocol (HTTPS API) and API credential handling for the email and SMS services are proposed; the solution architect confirms them.
+- Open issue: Database authentication through an Azure managed identity with Microsoft Entra authentication is proposed; the solution architect confirms it.
 
 ## Security and Threat Model
 
-Staff (receptionists, dentists, administrators) and patients prove who they are with accounts held by the system itself, using Django built-in authentication with sessions shared in the database (AD-006); sign-in sessions expire and passwords are stored hashed. All traffic uses TLS 1.2 or higher, patient data is encrypted at rest in the PostgreSQL database, and the controls follow OWASP ASVS level 2 (NFR-009).
+Clinic staff sign in through the existing Dental Clinic Management System sign-in, unchanged. Patients prove who they are only through cryptographically signed, single-use links in their email and SMS reminders. Each link is tied to one appointment and expires no later than its start time (AD-006, AD-008, NFR-063). Traffic to the response page, the database and the email and SMS services uses TLS 1.2 or later. Stored appointment, consent and contact data is encrypted at rest with AES-256 (NFR-066).
 
 **Threats and mitigations**
-- Unauthorised access to another role's functions or data: Django application-layer role-permission checks (decorators, per-view checks and model permissions, AD-008) run on every request; a refused attempt is reported to the user and leaves the data unchanged (NFR-006).
-- Stolen or guessed credentials: Passwords are stored hashed by Django built-in authentication, and sign-in sessions expire (AD-006, NFR-009).
-- Interception of data in transit: All traffic, including calls to the SMS and email channels, uses TLS 1.2 or higher (NFR-009).
-- Exposure of patient data at rest or in backups: Patient data is encrypted at rest in the database (NFR-009), and backups with point-in-time recovery are managed with the database (NFR-011).
-- Double booking through concurrent requests: A database unique constraint on dentist and slot rejects a conflicting booking, even across several Cloud Run instances (AD-007, NFR-004).
-- Unauthorised or untraceable changes to patient, appointment, treatment and billing records: An audit trail records who changed that data, and structured logs with an alert when the error rate exceeds 2% over 5 minutes support detection (NFR-012).
-- Patient data exposed in reminders to SMS and email providers: Reminders are sent from a database-backed outbox that records each one as delivered, skipped or failed, with failures shown to the receptionist (AD-009, NFR-010). Which data a message carries is an open issue.
-- Prescription lost or printed on an unintended device: The prescription is saved first and printed from the dentist's own browser; an unconfirmed or failed print is flagged and a reprint is available (AD-010), and prescriptions are reachable only by permitted roles (NFR-006).
-- Bad or duplicate data entering through the paper-diary import: The staff-run Django import tool checks every row against the single shared calendar and the booking rules, and is available only to permitted roles (AD-011, AD-008).
-
-- Open issue: Which patient data may appear in SMS and email reminder text is not stated; the practice owner decides it.
-- Open issue: The encryption-at-rest mechanism and key management for the database are not specified; the practice owner confirms the proposal of provider-managed encryption on Cloud SQL following OWASP ASVS level 2.
-- Open issue: The session lifetime is not stated; the practice owner confirms a value proposed from OWASP ASVS level 2.
+- Forged or tampered patient response link: A response is accepted only through a cryptographically signed link tied to that patient's appointment reminder. Any link that fails verification is rejected with no change to any appointment (NFR-063, AD-008).
+- Replay or reuse of a reminder link: Each link applies at most one response and expires no later than the appointment start time. Later uses are rejected before any appointment changes (NFR-063).
+- Patient link used to view or change other appointments: A patient link exposes only the appointment it was sent for (NFR-064).
+- Unauthorised viewing of skipped and failed reminder records: These records are shown only to clinic staff signed in through the existing system sign-in (NFR-064, AD-006).
+- Disclosure of clinical information through reminders or a forwarded link: Reminder messages and the response page carry only the appointment date, time, clinic and response options, with no clinical details (NFR-065).
+- Interception of data in transit to the email and SMS services or the database: All traffic to the response page, the database and the email and SMS services uses TLS 1.2 or later (NFR-066).
+- Exposure of stored appointment, consent and contact data: Stored appointment, consent and contact data is encrypted at rest with AES-256 in the managed PostgreSQL store (NFR-066, AD-004).
+- Web attacks on the public patient response page and its endpoints: The page and its endpoints meet OWASP ASVS Level 2 (NFR-067).
+- Contact details leaked through logs: Logs record each send, skip, failed attempt and response by appointment id and outcome, without email addresses or mobile numbers (NFR-069).
+- Messaging a patient on a channel without consent: Reminders are sent only on channels with recorded consent. Consent and contact records are kept for 6 years under HIPAA and GDPR (NFR-068, AD-011).
+- Concurrent conflicting changes corrupting booking records: Time slots are claimed atomically and conditionally in the booking store, so only one conflicting change succeeds and the other is rejected (NFR-061, AD-010).
+- Duplicate reminders sent by parallel workers or after recovery: At most one reminder is sent per appointment on each consented channel, across polling runs, restarts and parallel workers. No reminder is sent twice after recovery (NFR-060, NFR-058).
 
 ## Observability
 
-The Django modular monolith runs on Google Cloud Run (AD-005) and is watched through structured logs, metrics and alerts sent to the Google Cloud platform's logging and monitoring. Each signal below checks one NFR.
+The reminder and patient response modules run in the Python modular monolith on Azure Kubernetes Service. Every reminder send, skip, failed attempt and patient response is logged with its appointment id and outcome, without email addresses or mobile numbers. Metrics on polling runs, delivery outcomes and response page latency are checked against the planned NFR targets. Operators are alerted when the polling job stalls or when delivery failures rise.
 
 **Signals**
-- Metric: page response time (95th percentile): Request latency per page goes to Cloud Run metrics in Google Cloud monitoring; checks NFR-001 (95% of pages under 2 seconds).
-- Metric: service uptime: An uptime check on the application address goes to Google Cloud monitoring; checks NFR-002 (99.9% availability).
-- Metric: concurrent requests and instance count: Concurrent requests and running instances per Cloud Run service go to Google Cloud monitoring; checks NFR-003 (500 users at once).
-- Metric: rejected booking conflicts: A count of booking attempts rejected by the dentist-and-slot unique constraint goes to Google Cloud monitoring; checks NFR-004 (no slot given out twice).
-- Metric: monthly double-booked slots: The monthly count of double-booked slots goes to the administrative dashboard; checks NFR-005 against the paper-diary baseline.
-- Log: refused access attempts: Each refused role-permission check is written as a structured log entry to Google Cloud logging; checks NFR-006.
-- Metric: reminder outcomes: A count of reminders in each recorded state (delivered, skipped, failed) and the age of the oldest unsent reminder go to Google Cloud monitoring; checks NFR-010.
-- Metric: database backup status: Backup success and point-in-time recovery status of the database go to Google Cloud monitoring; checks NFR-011 (15 minutes recovery point, 4 hours recovery time).
-- Log: structured application log: Structured log entries from every request go to Google Cloud logging; checks NFR-012.
-- Log: audit trail: Who changed patient, appointment, treatment and billing data is recorded as audit entries in Google Cloud logging; checks NFR-012.
-- Alert: error rate: An alert notifies the clinic's operations contact when the error rate exceeds 2% over 5 minutes; checks NFR-012.
+- Log: reminder events: Each reminder send, skip and failed delivery attempt is logged with its appointment id, channel and outcome, and no email address or mobile number is written. The log goes to the platform's central log store for the AKS workloads. It checks NFR-069, and the attempt history it holds checks the retry limit in NFR-059.
+- Log: patient responses: Each confirm, cancel or reschedule response, and each rejected link, is logged with its appointment id and outcome, without contact details. The log goes to the same central log store. It checks NFR-069, and the rejected-link entries check NFR-063.
+- Metric: polling run completion and lag: The time each polling run completes is recorded, together with the delay between each reminder's due time and its handoff to the email or SMS service. This is checked against the 15-minute interval and the 15-minute handoff in NFR-053. The duration of each run against its interval checks NFR-056.
+- Metric: delivery outcomes: Delivery attempts, successes, retries and final failures are counted per hour for each channel. These counts are read from the delivery attempt log in PostgreSQL. They check NFR-059, and the hourly failure rate feeds the NFR-069 alert.
+- Metric: duplicate sends: The number of reminders sent per appointment per channel is counted, and any count above one is flagged. This checks NFR-060 and the no-resend-after-recovery condition in NFR-058.
+- Metric: response page latency: The 95th percentile latency is measured for response page loads and for confirm, cancel and reschedule actions against 2 seconds, and for reschedule slot listing against 3 seconds. This checks NFR-055.
+- Metric: availability: Monthly uptime of the patient response page and the reminder job is measured, excluding announced maintenance, against 99.9%. This checks NFR-057.
+- Alert: polling job stalled: Operators are alerted when the polling job has not completed for two consecutive intervals. This checks NFR-069 and protects NFR-053.
+- Alert: delivery failure rate: Operators are alerted when delivery failures exceed 5% of attempts in an hour. This checks NFR-069 and NFR-059.
 
-- Open issue: The specification does not say who receives the alerts; the clinic owner decides the operations contact.
-- Open issue: The target for the monthly double-booked slot count (NFR-005) is not yet confirmed; the clinic owner decides it.
+- Open issue: The settled decisions do not name the log and metric store, the alerting tool or who receives operator alerts for the AKS deployment. The owner's operations lead decides them.
 
 ## Cost and Capacity
 
-The design expects up to 500 users at once (NFR-003) with 95% of pages loading in under 2 seconds (NFR-001) and 99.9% availability (NFR-002). Running cost is driven mainly by the Cloud Run instances kept warm for availability, the managed PostgreSQL instance with high availability and backups, and the outbound reminder messages.
+Load is set by the clinic's daily appointment volume. That volume drives the number of reminders each polling run sends and the patient responses that follow. NFR-056 sizes reminder sending for twice the clinic's highest daily appointment volume. Running cost is driven mainly by per-message email and SMS provider charges, the AKS worker capacity for the reminder job, and the Azure Database for PostgreSQL flexible server.
 
 **Cost and capacity drivers**
-- Application compute on Cloud Run: One Django modular monolith deployable (AD-001, AD-005) runs as a few instances behind the managed load balancing, scaled to hold 500 concurrent users within the 2 s page target (NFR-003, NFR-001). Minimum instances are kept running for 99.9% availability (NFR-002); the instance count and the monthly cost are not given by any input.
-- Database capacity: A single PostgreSQL instance with managed high availability (AD-004) serves all instances, sized for 500 concurrent users (NFR-003) and the 99.9% availability target (NFR-002). The unique constraint on dentist and slot (AD-007) adds no extra infrastructure. Instance size and storage volume are not given.
-- Backups and recovery storage: Automatic backups with point-in-time recovery sized to lose at most 15 minutes of data and restore service within 4 hours (NFR-011). Backup storage grows with patient, treatment, prescription and billing records, whose retention period is not stated (NFR-014).
-- Reminder background work: Reminders are sent by a scheduled worker reading a database outbox (AD-009), so no broker or always-on worker container is added. The channel (SMS or email) was accepted by the owner, so per-message gateway charges scale with the number of reminders; the monthly volume is not given.
-- Parallel run and data import: The paper diary and the app run side by side for a fixed number of weeks (the number is not stated), so the app carries the full shared calendar during that time. Staff-entered imports through the Django import tool (AD-011) can be re-run and need no separate migration infrastructure.
-- Logging and audit storage: Structured logs and an audit trail of changes to patient, appointment, treatment and billing data, with an alert when the error rate exceeds 2% over 5 minutes (NFR-012), add log and audit storage that grows with usage. The log retention period is not given.
+- SMS and email message volume: NFR-060 bounds message count to at most one reminder per appointment on each consented channel, across polling runs, restarts and parallel workers. NFR-068 limits sends to channels with recorded consent. NFR-059 caps retries at 3 per failed delivery. AD-006 and AD-008 use signed single-use links, so no extra verification messages are sent. Per-message prices and the clinic's daily appointment volume are not stated (see open issues).
+- Reminder worker capacity on AKS: NFR-053 runs the polling job at least every 15 minutes. NFR-056 requires each run to finish all due reminders at twice the clinic's highest daily appointment volume by scaling reminder workers out on AKS (AD-005), without slowing existing booking functions. The worker count and node size follow from that volume, which is not stated.
+- Patient response page traffic: NFR-055 sizes the response page to answer within 2 seconds, and list reschedule slots within 3 seconds, for 95% of requests. Its load is at most one response per reminder link, per NFR-063. NFR-057 requires 99.9% monthly availability, which sets the replica count needed on AKS.
+- Database: Azure Database for PostgreSQL flexible server (AD-004) holds appointments, consent, contact data and the delivery-attempt log. Storage grows with the 6-year retention of consent and contact records (NFR-068) and with every logged attempt (NFR-059, NFR-069). NFR-058 requires an RPO of 15 minutes and an RTO of 4 hours, which drives the backup and recovery configuration.
+- Logging and monitoring: NFR-069 requires logging of every send, skip, failed attempt and response, plus alerts on a stalled polling job or on delivery failures above 5% of attempts in an hour. Log volume therefore scales with reminder volume.
 
-- Open issue: No input gives a monthly budget, the expected number of patients or appointments, the number of reminders per month or the data volume; the practice owner decides the cost ceiling and supplies these figures.
-- Open issue: The specification gives no retention period for patient, treatment, prescription and billing records (NFR-014); the compliance owner decides it, and it sets long-term storage cost.
+- Open issue: The specification gives no daily appointment volume or peak per clinic, so reminder, worker and database sizing cannot be numbered; the clinic owner provides it.
+- Open issue: No budget or per-message email and SMS pricing is given, because the providers are not chosen; the owner decides the providers and the cost ceiling.
 
 ## Technical Constraints & Assumptions
 
-Waived by the owner: not needed
+**Constraints**
+- C-001: All existing functionality of the Dental Clinic Management System must keep working as before and stay consistent with the signed requirements and architecture. This forces the reminder and response features to be added as modules inside the existing system (AD-001) and keeps the existing staff sign-in unchanged (AD-006).
+- C-002: Changes to existing functionality of the Dental Clinic Management System are out of scope. This forbids changing the existing booking, cancel and move code. Upcoming appointments are therefore found by a scheduled polling job that reads appointment data (AD-007), not by booking events.
+- C-003: Reminders are sent by email and by SMS, and only through these two channels. This forces one response path that works from both channels: signed single-use links to a response page in the existing system (AD-008). It also requires delivery attempts to be logged per channel (AD-009).
+- C-004: Patient contact details and channel consent are governed by HIPAA and GDPR, and consent and contact records are retained for 6 years (AD-011). This forces consent to be stored per channel and kept for the full 6-year retention period.
+
+**Assumptions**
+- A-001: Reminders go only to channels for which the patient's consent has been recorded. If this is false, the consent check before sending and the per-channel consent records would not be enough to meet HIPAA and GDPR.
+- A-002: Each patient receives one reminder per appointment on each consented channel, sent ahead of the appointment. If more than one reminder per channel is needed, the polling job and the delivery attempt log must track several reminders per appointment.
+- A-003: A response acts on an appointment only when it is tied to the reminder sent for that patient's appointment. If responses must be accepted without a reminder link, the signed single-use link verification (AD-006, AD-008) no longer covers patient authentication.
+- A-004: The front desk sees cancellations and reschedules made from a reminder through the updated appointment in the Dental Clinic Management System. If a separate notification to staff is needed, a staff notification path must be added to the design.
+- A-005: The existing Dental Clinic Management System uses React with TypeScript and Python, and runs on Microsoft Azure or can be moved to Azure Kubernetes Service. If any of these is false, the settled frontend, backend and hosting choices (AD-002, AD-003, AD-005) need a migration of the existing system, which conflicts with C-001.
+- A-006: Existing booking records can be held in, or reached through, the settled PostgreSQL store on Azure Database for PostgreSQL flexible server (AD-004). If the existing system uses another engine that cannot be moved, the atomic conditional slot claim (AD-010) must be built on that engine instead.
+- Non-functional requirements: The owner declined this question, and neither the plan nor the owner's notes give quantitative performance, availability or capacity targets. The design assumes the existing system's current service levels apply to the new modules. If stricter targets are required, the polling interval, retry bounds and hosting capacity must be revisited.
+- Architecture style (Modular monolith extending the existing system) relies on: Background job scheduler within the existing system.
+- Frontend technology (React: React.js with TypeScript, deployed as a responsive web application) relies on: Confirmation that the existing system's UI is React; Team skill in React and JavaScript tooling.
+- Database technology (PostgreSQL (Azure Database for PostgreSQL flexible server)) relies on: Azure Database for PostgreSQL flexible server; Team skill in PostgreSQL administration.
+- Cloud platform and hosting (Microsoft Azure with Azure Kubernetes Service (AKS)) relies on: Azure subscription; Kubernetes operations skills; Container image of the existing system.
+- Identity and authentication (Existing system sign-in for staff plus signed single-use links for patients) relies on: Secure storage for the token signing key, such as Azure Key Vault.
+- Recording and retrying failed reminder deliveries (Delivery attempt log with bounded automatic retry) relies on: Delivery status or error responses from the email and SMS providers.
+- Keeping time slots consistent when appointments are cancelled or moved (Atomic conditional slot claim in the booking store) relies on: A database with transactions and unique constraints, not yet chosen.
+
+- Open issue: The specification does not say how far ahead of an appointment reminders are sent; the run owner decides it.
 
 ## Development Workflow
 
-1. A developer changes the single Django modular monolith codebase (AD-001, AD-003), including server-rendered templates with htmx (AD-002), and commits it to version control.
-2. Database schema changes are written as Django migrations for PostgreSQL, including the unique constraint on dentist and slot that prevents double booking (AD-004, AD-007).
-3. Automated tests run on the change, including role-permission checks (AD-008), the double-booking constraint, the reminder outbox worker (AD-009) and the prescription print page (AD-010).
-4. The application is built into one container image, the single deployable unit of the modular monolith (AD-001, AD-005).
-5. The image is deployed to Google Cloud Run, and database migrations are applied to the PostgreSQL instance on Google Cloud (AD-004, AD-005).
-6. The running system is checked against the targets: 95% of pages under 2 s, 99.9% availability and 500 concurrent users.
-7. During the parallel run, staff re-run the Django import tool to bring the paper diary into the shared calendar, with every row checked against the booking rules (AD-011).
-
-- Open issue: The inputs do not name the version control host, the CI/CD tooling, the required test gates before deployment, or a rollback approach for a failed release; the project owner and the engineering lead decide them.
+1. Make the code change in the existing Dental Clinic Management System codebase. Backend changes go in a Python module within the modular monolith. Frontend changes go in the React with TypeScript web application. No separate service is created.
+2. Write any database change as a schema migration for the PostgreSQL booking store. The migration adds the new reminder, consent, contact and delivery-attempt structures without altering existing booking behaviour.
+3. Run the automated test suite on the change. It includes regression tests showing that existing booking, cancel and move functionality still works as specified in the signed requirements.
+4. Build the responsive React with TypeScript frontend. Package it with the Python modular monolith, including the scheduled reminder polling job, as a container image for Azure Kubernetes Service.
+5. Apply the schema migrations to Azure Database for PostgreSQL flexible server before the new application version starts.
+6. Deploy the container image to Azure Kubernetes Service as a rolling update of the existing system. The scheduled polling job runs from the same release.
+7. Verify the running system after deployment. Reminders are sent by email and SMS. Signed single-use response links confirm, cancel and reschedule appointments. Delivery attempts are logged. Existing functionality keeps working.
 
 ## Models
 
@@ -258,120 +295,116 @@ Waived by the owner: not needed
 
 ![System Context](diagrams/project-architecture.design/system-context.svg)
 
-- Receptionist (person): Books appointments and sees skipped or failed reminders
-- Dentist (person): Keeps treatment records, writes and prints prescriptions
-- Patient (person): Books appointments and receives reminders
-- Administrator (person): Views the summary of clinic activity
-- Dental clinic management app (software system, Django, htmx): Booking, patient records, prescriptions, billing and reminders
-- SMS gateway (external system) [OPEN ISSUE]: Sends SMS reminders to patients (provider to be named)
-- Email service (external system) [OPEN ISSUE]: Sends email reminders to patients (provider to be named)
-- Printer (external system, Browser print): Prints prescriptions from the dentist's own device
-- Receptionist to Dental clinic management app: registers patients, books appointments
-- Dentist to Dental clinic management app: treatment records and prescriptions
-- Patient to Dental clinic management app: appointment requests
-- Administrator to Dental clinic management app: views dashboard
-- Dental clinic management app to SMS gateway: reminder messages over HTTPS
-- Dental clinic management app to Email service: reminder messages over TLS
-- Dental clinic management app to Printer: prescription page over HTTPS via browser print
+- Patient (person): Receives reminders and confirms, cancels or reschedules appointments
+- Clinic staff (person): Reviews skipped or failed reminders on appointments
+- Dental Clinic Management System (software system, Python, React.js with TypeScript): Sends appointment reminders and handles patient responses
+- Email service (external system, HTTPS API) [OPEN ISSUE]: Delivers reminder emails to patients
+- SMS service (external system, HTTPS API) [OPEN ISSUE]: Delivers reminder SMS messages to patients
+- Patient to Dental Clinic Management System: confirms, cancels or reschedules via signed link over HTTPS
+- Clinic staff to Dental Clinic Management System: views skipped or failed reminders after sign-in
+- Dental Clinic Management System to Email service: sends reminder emails over HTTPS
+- Dental Clinic Management System to SMS service: sends reminder SMS over HTTPS
+- Email service to Patient: delivers reminder email
+- SMS service to Patient: delivers reminder SMS
 
 ### Component Architecture
 
 ![Component Architecture](diagrams/project-architecture.design/component-architecture.svg)
 
-- Receptionist (person): Role that uses the clinic system
-- Dentist (person): Role that uses the system and prints prescriptions
-- Administrator (person): Role that views the administrative dashboard
-- Patient (person): Role that uses the system
-- Web interface (container, Django server-rendered templates with htmx): Responsive pages, WCAG 2.2 AA
-- Access (container, Django built-in authentication): Authenticates users and enforces role permissions
-- Patients module (container, Python with Django): Business rules for patient records
-- Appointments and availability (container, Python with Django): Booking and slots, rejects double booking
-- Reminders module (container, Python with Django): Writes reminders to the database outbox
-- Treatments and prescriptions (container, Python with Django): Treatments and prescriptions, printable page
-- Billing module (container, Python with Django): Bills and payments
-- Dashboard module (container, Python with Django): Clinic activity and double-booked slot count
-- Import tool (container, Django): Staff-run load of paper-diary data
-- Reminder worker (container, Scheduled worker): Sends reminders from the outbox and retries
-- PostgreSQL database (database container, PostgreSQL) [OPEN ISSUE]: Stores all core data and the reminder outbox
-- SMS gateway (external system) [OPEN ISSUE]: Sends SMS reminders, provider not chosen
-- Email service (external system) [OPEN ISSUE]: Sends email reminders, provider not chosen
-- Printer (external system, Browser print): Prints prescription from the dentist's device
-- Receptionist to Web interface: uses over HTTPS
-- Dentist to Web interface: uses over HTTPS
-- Administrator to Web interface: uses over HTTPS
-- Patient to Web interface: uses over HTTPS
-- Web interface to Access: checks sign-in and role permissions
-- Web interface to Patients module: patient requests
-- Web interface to Appointments and availability: booking requests
-- Web interface to Treatments and prescriptions: treatment and prescription requests
-- Web interface to Billing module: billing requests
-- Web interface to Dashboard module: dashboard requests
-- Appointments and availability to Reminders module: reminders to schedule
-- Import tool to Appointments and availability: diary rows checked by booking rules
-- Patients module to PostgreSQL database: reads and writes records
-- Appointments and availability to PostgreSQL database: reads and writes appointments
-- Treatments and prescriptions to PostgreSQL database: reads and writes prescriptions
-- Billing module to PostgreSQL database: reads and writes bills and payments
-- Dashboard module to PostgreSQL database: reads clinic activity
-- Access to PostgreSQL database: reads and writes user records and sessions
-- Reminders module to PostgreSQL database: writes reminders to outbox
-- Reminder worker to PostgreSQL database: reads outbox, records delivery state
-- Reminder worker to SMS gateway: reminder SMS over HTTPS
-- Reminder worker to Email service: reminder email over TLS
-- Treatments and prescriptions to Printer: prescription page printed from browser
+- Clinic staff (person): Sees appointment status and failed deliveries
+- Patient (person): Confirms, cancels or reschedules from a reminder
+- Patient response page (container, React.js with TypeScript): Offers confirm, cancel and reschedule with slot selection
+- Scheduled polling job (container, Python) [OPEN ISSUE]: Finds due appointments at least every 15 minutes; lead time open
+- Reminder module (container, Python): Sends reminders on consented channels and retries failures up to 3 times
+- Patient response module (container, Python): Verifies signed single-use links and applies patient responses
+- Existing system sign-in (container): Authenticates clinic staff
+- Booking logic and records (container): Existing booking rules applied to every appointment change
+- PostgreSQL database (database container, Azure Database for PostgreSQL flexible server 18.7): Stores appointments, consent, contacts, attempt log and links
+- Email service (external system, HTTPS API) [OPEN ISSUE]: Delivers email reminders; provider to be named
+- SMS service (external system, HTTPS API) [OPEN ISSUE]: Delivers SMS reminders; provider to be named
+- Scheduled polling job to PostgreSQL database: reads due appointments, consent; claims one reminder per channel
+- Scheduled polling job to Reminder module: hands claimed reminders
+- Reminder module to Email service: email reminder with signed link over HTTPS
+- Reminder module to SMS service: SMS reminder with signed link over HTTPS
+- Reminder module to PostgreSQL database: writes delivery attempt log
+- Email service to Patient: email reminder
+- SMS service to Patient: SMS reminder
+- Patient to Patient response page: opens signed link over HTTPS
+- Patient response page to Patient response module: confirm, cancel or reschedule
+- Patient response module to PostgreSQL database: checks and marks single-use link
+- Patient response module to Booking logic and records: in-process call to apply response
+- Booking logic and records to PostgreSQL database: atomic conditional slot claim
+- Clinic staff to Existing system sign-in: signs in
+- Clinic staff to Booking logic and records: views appointment status and failed deliveries
 
 ### Deployment Architecture
 
 ![Deployment Architecture](diagrams/project-architecture.design/deployment-architecture.svg)
 
-- User (person): Uses the application in a browser
-- Web browser (frontend): Renders pages and prints prescriptions (htmx)
-- Django web application (backend): Modular monolith including the import tool (Django)
-- Reminder scheduled worker (backend): Processes the database-backed reminder outbox (Django)
-- PostgreSQL database (database) [OPEN ISSUE]: Stores application data with backups and point-in-time recovery (PostgreSQL)
-- SMS gateway (external) [OPEN ISSUE]: Sends SMS reminders; provider to be named
-- Email service (external) [OPEN ISSUE]: Sends email reminders; provider to be named
-- Printer (external): Prints prescriptions via browser print
-- User to Web browser: uses pages
-- Web browser to Django web application: page requests over HTTPS
-- Django web application to PostgreSQL database: reads and writes data over TLS
-- Reminder scheduled worker to PostgreSQL database: reads reminder outbox, records states
-- Reminder scheduled worker to SMS gateway: SMS reminders over HTTPS
-- Reminder scheduled worker to Email service: email reminders over TLS
-- Web browser to Printer: prescription page via browser print
+- Patient (person): Responds to reminders through signed single-use links
+- Clinic staff (person): Uses existing system sign-in and sees failed deliveries
+- Patient response web page (frontend): Lets patients confirm, cancel or reschedule appointments (React with TypeScript)
+- Dental Clinic Management System (backend) [OPEN ISSUE]: Modular monolith with reminder and patient response modules (Python)
+- Reminder polling job and workers (backend): Sends due reminders at least every 15 minutes (Python)
+- PostgreSQL database (database) [OPEN ISSUE]: Stores booking, consent, contact and delivery-attempt records (Azure Database for PostgreSQL flexible server 18.7)
+- Microsoft Entra authentication (security) [OPEN ISSUE]: Authenticates AKS workloads to PostgreSQL (Azure managed identity)
+- Email service (external) [OPEN ISSUE]: Delivers email reminders (HTTPS API)
+- SMS service (external) [OPEN ISSUE]: Delivers SMS reminders (HTTPS API)
+- Patient to Patient response web page: opens signed link
+- Patient response web page to Dental Clinic Management System: patient responses over HTTPS TLS 1.2+
+- Clinic staff to Dental Clinic Management System: existing system sign-in
+- Dental Clinic Management System to PostgreSQL database: atomic slot claims over PostgreSQL TLS
+- Reminder polling job and workers to PostgreSQL database: reminders due and delivery attempts
+- Reminder polling job and workers to Email service: email reminders over HTTPS
+- Reminder polling job and workers to SMS service: SMS reminders over HTTPS
+- Dental Clinic Management System to Microsoft Entra authentication: managed identity token
+- Reminder polling job and workers to Microsoft Entra authentication: managed identity token
 
 ### Landing Zone
 
-Not applicable: the design does not deploy to Azure.
+![Landing Zone](diagrams/project-architecture.design/landing-zone.svg)
+
+- Management group Tenant Root Group
+  - Subscription Subscription (not decided)
+    - Resource group Workload (not decided): Azure Kubernetes Service (AKS) cluster [OPEN ISSUE], Azure Database for PostgreSQL flexible [OPEN ISSUE]
+- Outside Azure: Email service (provider to be named), SMS service (provider to be named), Patient web browser, Microsoft Entra ID
+- Connections
+  - Patient web browser to Azure Kubernetes Service (AKS) cluster: HTTPS response page requests
+  - Azure Kubernetes Service (AKS) cluster to Azure Database for PostgreSQL flexible: PostgreSQL queries over TLS
+  - Azure Kubernetes Service (AKS) cluster to Email service (provider to be named): HTTPS email reminders
+  - Azure Kubernetes Service (AKS) cluster to SMS service (provider to be named): HTTPS SMS reminders
+  - Azure Kubernetes Service (AKS) cluster to Microsoft Entra ID: managed identity tokens (proposed)
 
 ### Data Flow
 
 ![Data Flow](diagrams/project-architecture.design/data-flow.svg)
 
-- Receptionist (person): Registers patients, books appointments, sees failed reminders
-- Dentist (person): Saves availability, treatments and prescriptions
-- Administrator (person): Reads the administrative dashboard
-- Server-rendered web pages (frontend): Responsive pages for computer and phone (Django templates with htmx)
-- Access (security): Checks login and role permissions on every request (Django built-in authentication)
-- Business modules (backend): Validate input and reject invalid patients, bookings, treatments, bills and payments (Python with Django)
-- PostgreSQL database (database) [OPEN ISSUE]: Keeps patient, appointment, treatment, billing and reminder records; retention period not set (PostgreSQL)
-- Reminder worker (backend): Sends outbox reminders with retries and records the result
-- SMS gateway (external) [OPEN ISSUE]: Delivers SMS reminders; provider not chosen
-- Email service (external) [OPEN ISSUE]: Delivers email reminders; provider not chosen
-- Dentist's printer (external): Prints the prescription from the dentist's device (Browser print)
-- Google Cloud Run (cloud): Runs the application containers (Google Cloud Run)
-- Receptionist to Server-rendered web pages: patient details and bookings over HTTPS
-- Dentist to Server-rendered web pages: availability, treatments and prescriptions over HTTPS
-- Administrator to Server-rendered web pages: dashboard requests over HTTPS
-- Server-rendered web pages to Access: credentials and session
-- Server-rendered web pages to Business modules: validated form input
-- Business modules to PostgreSQL database: records written in transactions
-- Business modules to PostgreSQL database: reminders written to outbox
-- PostgreSQL database to Reminder worker: pending reminders from outbox
-- Reminder worker to PostgreSQL database: delivered, skipped or failed result
-- Reminder worker to SMS gateway: SMS reminder text over HTTPS
-- Reminder worker to Email service: email reminder text over TLS
-- Server-rendered web pages to Dentist's printer: server-rendered prescription page to print
+- Patient (person): Receives reminders and confirms, cancels or reschedules
+- Clinic staff (person): Sees appointment status and failed deliveries
+- Patient response page (frontend): Offers confirm, cancel and reschedule with slot selection (React with TypeScript)
+- Patient response service (backend): Checks signed single-use links and applies responses (Python)
+- Scheduled polling job (backend) [OPEN ISSUE]: Finds due appointments at least every 15 minutes (Python)
+- Reminder workers (backend): Claim one reminder per channel, send and retry up to 3 times (Python)
+- DCMS booking logic and records (backend): Applies booking rules and atomic slot claims
+- PostgreSQL database (database): Stores appointments, consent and contacts (6 years), delivery log, links (Azure Database for PostgreSQL flexible server 18.7)
+- Email service (external) [OPEN ISSUE]: Delivers email reminders (HTTPS API)
+- SMS service (external) [OPEN ISSUE]: Delivers SMS reminders (HTTPS API)
+- Logs and metrics (monitoring): Alerts on missed polling and delivery failures above 5%
+- Scheduled polling job to PostgreSQL database: reads due appointments, consent and contact details
+- Scheduled polling job to Reminder workers: hands over claimed reminders
+- Reminder workers to PostgreSQL database: writes reminder claim and delivery attempt log
+- Reminder workers to Email service: date, time, clinic, signed link over TLS
+- Reminder workers to SMS service: date, time, clinic, signed link over TLS
+- Email service to Patient: email reminder with signed link
+- SMS service to Patient: SMS reminder with signed link
+- Patient to Patient response page: signed link and response over HTTPS
+- Patient response page to Patient response service: confirm, cancel or reschedule choice
+- Patient response service to PostgreSQL database: checks and marks response link used
+- Patient response service to DCMS booking logic and records: status change or slot claim
+- DCMS booking logic and records to PostgreSQL database: appointment status and slot updates
+- Clinic staff to DCMS booking logic and records: views status and failed deliveries
+- Reminder workers to Logs and metrics: send, skip and failure events by appointment id
+- Patient response service to Logs and metrics: response events by appointment id
 
 ### AI Architecture
 
@@ -381,191 +414,174 @@ Not applicable: the specification describes no AI feature.
 
 ![Data Model](diagrams/project-architecture.design/data-model.svg)
 
-- Patient record (Clinical): patient id (PK), full name, date of birth, contact phone, contact email, registration date
-- Dentist (Clinical): dentist id (PK)
-- Dentist availability slot (Booking): slot id (PK), dentist id (FK), start time, end time
-- Appointment (Booking): appointment id (PK), patient id (FK), dentist id (FK), slot reference (FK), status
-- Treatment (Clinical): treatment id (PK), patient id (FK), dentist id (FK), description, date performed
-- Prescription (Clinical): prescription id (PK), patient id (FK), prescribing dentist id (FK), content, written date, print status
-- Bill (Billing): bill id (PK), treatment id (FK), amount due, status, created date
-- Payment (Billing): payment id (PK), bill id (FK), amount, payment date
-- Reminder (Booking): reminder id (PK), appointment id (FK), scheduled send time, status, attempt count
+- Patient (Existing DCMS): patient_id (PK)
+- Clinic (Existing DCMS): clinic_id (PK)
+- Time slot (Existing DCMS): time_slot_id (PK), clinic_id (FK), start_date_time
+- Appointment (Existing DCMS): appointment_id (PK), patient_id (FK), clinic_id (FK), time_slot_id (FK), status, last_status_change_at
+- Patient consent (Reminders): consent_id (PK), patient_id (FK), channel, consent_given, recorded_at, retention_end_date
+- Patient contact details (Reminders): patient_id (PK, FK), email_address, mobile_number, last_updated_at
+- Reminder (Reminders): reminder_id (PK), appointment_id (FK), channel, appointment_id_channel (unique)
+- Delivery attempt log (Reminders): attempt_id (PK), reminder_id (FK), appointment_id (FK), channel, outcome, reason, attempt_count, attempted_at
+- Response link (Reminders): link_id (PK), reminder_id (FK), appointment_id (FK), link_token (unique), used_at
 - Relationships
-  - Patient record (one) to Appointment (zero or many): has
-  - Patient record (one) to Treatment (zero or many): has
-  - Patient record (one) to Prescription (zero or many): has
-  - Dentist (one) to Dentist availability slot (zero or many): offers
-  - Dentist (one) to Appointment (zero or many): attends
-  - Dentist (one) to Treatment (zero or many): performs
-  - Dentist (one) to Prescription (zero or many): prescribes
-  - Dentist availability slot (one) to Appointment (zero or one): is occupied by
-  - Appointment (one) to Reminder (zero or many): has
-  - Treatment (one) to Bill (zero or one): is billed by
-  - Bill (one) to Payment (zero or many): receives
+  - Patient (one) to Appointment (zero or many): has
+  - Clinic (one) to Appointment (zero or many): hosts
+  - Clinic (one) to Time slot (zero or many): offers
+  - Time slot (zero or one) to Appointment (zero or one): held by
+  - Patient (one) to Patient consent (zero or many): gives
+  - Patient (one) to Patient contact details (zero or one): has
+  - Appointment (one) to Reminder (zero or many): reminded by
+  - Reminder (one) to Delivery attempt log (zero or many): logged as
+  - Appointment (one) to Delivery attempt log (zero or many): has
+  - Reminder (one) to Response link (zero or one): carries
+  - Appointment (one) to Response link (zero or many): answered via
 
 ### State Lifecycle
 
-#### Reminder
-
-![Reminder](diagrams/project-architecture.design/state-lifecycle-1.svg)
-
-- Main path: Scheduled to Delivered
-- Other transitions
-  - Scheduled to Skipped: worker skips reminder / record skipped
-  - Scheduled to Scheduled: send fails [retries left] / keep attempt count
-  - Scheduled to Failed: send fails [retries used up] / record failed
-- Ends in: Delivered, Skipped, Failed
-
 #### Appointment
 
-![Appointment](diagrams/project-architecture.design/state-lifecycle-2.svg)
+![Appointment](diagrams/project-architecture.design/state-lifecycle-1.svg)
 
-- Main path: Requested to Booked
+- Main path: booked to confirmed
 - Other transitions
-  - Requested to Requested: booking rejected [dentist and slot already taken] / leave data unchanged
-  - Booked to Changed: appointment moved [new dentist and slot not already taken] / release old slot
-  - Booked to Booked: move rejected [new dentist and slot already taken] / leave data unchanged
-  - Booked to Cancelled: appointment cancelled / release slot
-  - Changed to Changed: appointment moved again [new dentist and slot not already taken] / release old slot
-  - Changed to Changed: move rejected [new dentist and slot already taken] / leave data unchanged
-  - Changed to Cancelled: appointment cancelled / release slot
-- Ends in: Cancelled
+  - booked to cancelled: patient cancels [signed link valid, booking rules met] / release slot
+  - booked to moved: patient reschedules [signed link valid, new slot claimed] / claim new slot and release original in one transaction
+  - confirmed to cancelled: patient cancels [signed link valid, booking rules met] / release slot
+  - confirmed to moved: patient reschedules [signed link valid, new slot claimed] / claim new slot and release original in one transaction
+  - booked to booked: response link rejected [link unknown, used, expired or not tied to appointment] / change nothing
+  - booked to booked: slot claim fails or booking rule broken / leave appointment unchanged
+  - confirmed to confirmed: response link rejected [link unknown, used, expired or not tied to appointment] / change nothing
+  - confirmed to confirmed: slot claim fails or booking rule broken / leave appointment unchanged
+- Ends in: cancelled, moved
 
 ### Sequence Diagrams
 
-#### UC-002: Book an appointment
+#### UC-017: Patient is reminded of an upcoming appointment
 
-![UC-002: Book an appointment](diagrams/project-architecture.design/sequence-diagrams-1.svg)
+![UC-017: Patient is reminded of an upcoming appointment](diagrams/project-architecture.design/sequence-diagrams-1.svg)
 
-- Participants: Receptionist (books the appointment for a patient); Django web app (checks role, applies booking rules, writes the booking); PostgreSQL (enforces the unique constraint on dentist and slot)
+- Participants: Scheduled polling job (finds due appointments at least every 15 minutes); Azure Database for PostgreSQL (holds appointments, consent, contacts and attempt log); Reminder module (claims, sends and logs one reminder per channel); Email service (delivers email reminders); SMS service (delivers SMS reminders); Clinic staff (see skipped or failed reminders on appointments)
 - Main path
-  - Receptionist to Django web app: book appointment for patient with dentist and open slot
-  - Django web app to itself: check Receptionist role permission and validate input (note: Role permissions are enforced on every request.)
-  - Django web app to PostgreSQL: insert appointment for dentist and slot in a transaction (note: Unique constraint on dentist and slot allows one appointment per slot.)
-  - PostgreSQL to Django web app: appointment stored, id returned
-  - Django web app to Receptionist: booking confirmed with appointment details
-- Error: concurrent booking took the same slot
-  - Django web app to PostgreSQL: insert appointment for dentist and slot in a transaction
-  - PostgreSQL to Django web app: unique constraint violation, nothing written (note: Stored data is left unchanged.)
-  - Django web app to Receptionist: booking rejected, slot already taken, shown from the server response
-- Alternative: receptionist picks another open slot
-  - Receptionist to Django web app: book appointment with another open slot of the dentist
-  - Django web app to PostgreSQL: insert appointment for dentist and the new slot
-  - PostgreSQL to Django web app: appointment stored, id returned
-  - Django web app to Receptionist: booking confirmed for the new slot
+  - Scheduled polling job to Azure Database for PostgreSQL: select appointments within the reminder lead time (note: OPEN ISSUE: the owner has not set the lead time; the job runs at least every 15 minutes.)
+  - Azure Database for PostgreSQL to Scheduled polling job: due appointments
+  - Scheduled polling job to Azure Database for PostgreSQL: read Patient consent and Patient contact details per channel
+  - Azure Database for PostgreSQL to Scheduled polling job: consent and email address and mobile number per channel
+  - Scheduled polling job to Reminder module: reminder for appointment on consented channels
+  - Reminder module to Azure Database for PostgreSQL: claim one reminder per appointment per channel (note: The uniqueness constraint allows only one reminder per appointment per channel.)
+  - Azure Database for PostgreSQL to Reminder module: claim granted
+  - Reminder module to Email service: email reminder with date, time, clinic and signed response link (note: The message carries only the date, time, clinic and link, sent over TLS 1.2 or later.)
+  - Email service to Reminder module: delivery result
+  - Reminder module to SMS service: SMS reminder with date, time, clinic and signed response link (note: The message carries only the date, time, clinic and link, sent over TLS 1.2 or later.)
+  - SMS service to Reminder module: delivery result
+  - Reminder module to Azure Database for PostgreSQL: write delivery results to delivery attempt log
+- Alternative: channel has no consent or no contact details
+  - Scheduled polling job to Azure Database for PostgreSQL: record channel skipped against appointment
+  - Clinic staff to Azure Database for PostgreSQL: view appointment with skipped reminder
+  - Azure Database for PostgreSQL to Clinic staff: appointment showing skipped reminder
+- Error: email or SMS delivery fails
+  - Reminder module to Azure Database for PostgreSQL: write failed attempt to delivery attempt log
+  - Reminder module to itself: retry delivery with increasing delay (note: At most 3 retries, each one logged.)
+  - Reminder module to Azure Database for PostgreSQL: record delivery failed against appointment (note: Operators are alerted when failures exceed 5% of attempts in an hour.)
+  - Clinic staff to Azure Database for PostgreSQL: view appointment with failed reminder
+  - Azure Database for PostgreSQL to Clinic staff: appointment showing failed delivery
 
-#### UC-003: Change or cancel an appointment
+#### UC-018: Patient confirms an appointment
 
-![UC-003: Change or cancel an appointment](diagrams/project-architecture.design/sequence-diagrams-2.svg)
+![UC-018: Patient confirms an appointment](diagrams/project-architecture.design/sequence-diagrams-2.svg)
 
-- Participants: Receptionist (changes or cancels appointments for patients); Django web app (appointments and availability module; applies booking rules); PostgreSQL (stores appointments and slots; enforces unique constraint)
+- Participants: Patient (opens the reminder link and chooses a response); Response page (shows the appointment and offers confirm, cancel, reschedule); Patient response service (verifies the signed link and applies the response); Booking logic (applies status changes with existing booking rules); PostgreSQL (stores link records and appointment status); Clinic staff (see the resulting status on the appointment)
 - Main path
-  - Receptionist to Django web app: cancel appointment request
-  - Django web app to itself: check Receptionist role permission (note: Role permissions are enforced in the application layer on every request.)
-  - Django web app to PostgreSQL: update appointment status to cancelled, in a transaction (note: OPEN ISSUE: the document does not name the cancelled status value or whether the slot is freed.)
-  - PostgreSQL to Django web app: appointment updated
-  - Django web app to Receptionist: appointment cancelled
-- Alternative: appointment is moved to another open slot
-  - Receptionist to Django web app: move appointment to another open slot
-  - Django web app to PostgreSQL: update appointment to new dentist and slot, in a transaction
-  - PostgreSQL to Django web app: appointment moved
-  - Django web app to Receptionist: appointment moved to new slot
-- Error: move violates unique constraint on dentist and slot
-  - Receptionist to Django web app: move appointment to a slot already booked
-  - Django web app to PostgreSQL: update appointment to new dentist and slot
-  - PostgreSQL to Django web app: unique constraint violation, write rejected, data unchanged (note: The unique constraint on dentist and slot rejects the move and leaves stored data unchanged.)
-  - Django web app to Receptionist: booking conflict shown, move rejected
+  - Patient to Response page: open signed single-use link from email or SMS reminder
+  - Response page to Patient response service: verify link for reminder and appointment (note: Link is single-use and expires no later than the appointment start.)
+  - Patient response service to PostgreSQL: read response link record
+  - PostgreSQL to Patient response service: link record: valid, unused, not expired
+  - Patient response service to Response page: link valid, appointment date, time and clinic
+  - Response page to Patient: appointment with confirm, cancel and reschedule options
+  - Patient to Response page: choose confirm
+  - Response page to Patient response service: confirm appointment via signed link
+  - Patient response service to Booking logic: confirm appointment through existing interface (note: Same booking rules as staff changes apply.)
+  - Booking logic to PostgreSQL: set status confirmed, last status change timestamp
+  - PostgreSQL to Booking logic: status confirmed stored
+  - Booking logic to Patient response service: appointment confirmed
+  - Patient response service to PostgreSQL: mark response link used (note: OPEN ISSUE: the document does not say when the single-use link is consumed.)
+  - PostgreSQL to Patient response service: link marked used
+  - Patient response service to Response page: confirmed status
+  - Response page to Patient: appointment shown as confirmed
+  - Booking logic to Clinic staff: confirmed status shown where staff see appointments
+- Alternative: patient cancels or reschedules instead
+  - Patient to Response page: choose cancel or reschedule with new slot
+  - Response page to Patient response service: cancel or reschedule via signed link
+  - Patient response service to Booking logic: cancel or reschedule through existing interface
+  - Booking logic to PostgreSQL: atomic conditional slot claim, release original slot (note: One transaction; on a failed claim or a broken rule the original appointment stays unchanged.)
+  - PostgreSQL to Booking logic: slot claim result
+  - Booking logic to Patient response service: cancelled, moved, or rejected unchanged
+  - Patient response service to Response page: resulting appointment status
+  - Response page to Patient: resulting appointment status shown
+- Error: link invalid, used or expired
+  - Patient response service to Response page: link rejected, no appointment changed
+  - Response page to Patient: link rejected message
 
-#### UC-005: Remind a patient of an upcoming appointment
+#### UC-019: Patient cancels an appointment
 
-![UC-005: Remind a patient of an upcoming appointment](diagrams/project-architecture.design/sequence-diagrams-3.svg)
+![UC-019: Patient cancels an appointment](diagrams/project-architecture.design/sequence-diagrams-3.svg)
 
-- Participants: Reminder worker (scheduled job that sends due reminders and retries); PostgreSQL (holds the Reminder outbox records and their status); SMS gateway (sends the SMS reminder via a replaceable adapter); Email service (sends the email reminder via a replaceable adapter); Receptionist (sees skipped or failed reminders)
+- Participants: Patient (opens the reminder link and chooses cancel); Response page (shows confirm, cancel and reschedule choices); Patient response service (verifies the signed link and applies the response); Existing booking logic (applies booking rules and releases the slot); PostgreSQL (stores link records, slots and appointment status)
 - Main path
-  - Reminder worker to PostgreSQL: read reminders due to be sent from the outbox
-  - PostgreSQL to Reminder worker: due Reminder records with appointment and scheduled send time (note: OPEN ISSUE: the document does not say how SMS or email is chosen for a reminder.)
-  - Reminder worker to SMS gateway: send appointment reminder over HTTPS via adapter (note: OPEN ISSUE: SMS provider, API style and authentication are not chosen.)
-  - SMS gateway to Reminder worker: send accepted
-  - Reminder worker to PostgreSQL: record reminder as delivered (note: No reminder is lost when the worker restarts.)
-  - PostgreSQL to Reminder worker: status saved
-- Alternative: reminder sent by email
-  - Reminder worker to Email service: send appointment reminder via adapter (note: OPEN ISSUE: email provider and protocol (API or SMTP) are not chosen.)
-  - Email service to Reminder worker: send accepted
-  - Reminder worker to PostgreSQL: record reminder as delivered
-  - PostgreSQL to Reminder worker: status saved
-- Alternative: send fails, retried with backoff
-  - Reminder worker to SMS gateway: send appointment reminder via adapter
-  - SMS gateway to Reminder worker: send failed
-  - Reminder worker to PostgreSQL: increase attempt count of the reminder
-  - Reminder worker to itself: wait for exponential backoff, then resend (note: OPEN ISSUE: 3 retries with exponential backoff is proposed; the owner must confirm.)
-- Error: retries exhausted
-  - Reminder worker to SMS gateway: resend appointment reminder via adapter
-  - SMS gateway to Reminder worker: send failed again
-  - Reminder worker to PostgreSQL: record reminder as failed
-  - PostgreSQL to Reminder worker: status saved
-  - PostgreSQL to Receptionist: failed reminder shown to the receptionist
+  - Patient to Response page: open signed single-use link from reminder
+  - Response page to Patient response service: signed link token (note: Link is tied to the reminder and appointment and expires no later than the appointment start.)
+  - Patient response service to PostgreSQL: look up response link record
+  - PostgreSQL to Patient response service: link record: valid, unused
+  - Patient response service to Response page: appointment date, time, clinic and response options
+  - Response page to Patient: response page with confirm, cancel, reschedule
+  - Patient to Response page: choose cancel
+  - Response page to Patient response service: cancel request with signed link token
+  - Patient response service to Existing booking logic: cancel appointment via current booking interface (note: Same booking rules as staff changes apply.)
+  - Existing booking logic to PostgreSQL: atomic conditional slot claim: release slot, set status cancelled (note: One transaction; on conflict only one change succeeds.)
+  - PostgreSQL to Existing booking logic: slot released, status cancelled committed
+  - Existing booking logic to Patient response service: appointment cancelled
+  - Patient response service to PostgreSQL: mark link used (note: Link is single-use.)
+  - PostgreSQL to Patient response service: link marked used
+  - Patient response service to Response page: cancel confirmed
+  - Response page to Patient: appointment cancelled confirmation
+- Alternative: conflicting change to the same appointment
+  - PostgreSQL to Existing booking logic: claim failed: conflicting change committed, transaction rolled back
+  - Existing booking logic to Patient response service: cancel rejected, appointment unchanged
+  - Patient response service to Response page: cancel rejected
+  - Response page to Patient: cancel not applied, appointment unchanged
+- Error: invalid, used or expired link
+  - PostgreSQL to Patient response service: link record: invalid, used or expired
+  - Patient response service to Response page: link rejected, no appointment changed
+  - Response page to Patient: link not valid message
 
-#### UC-007: Record a treatment
+#### UC-020: Patient reschedules an appointment
 
-![UC-007: Record a treatment](diagrams/project-architecture.design/sequence-diagrams-4.svg)
+![UC-020: Patient reschedules an appointment](diagrams/project-architecture.design/sequence-diagrams-4.svg)
 
-- Participants: Dentist (records the treatment for a patient); Django web app (checks role, validates input, writes treatment and audit); PostgreSQL (stores patient history, treatments and audit trail)
+- Participants: Patient (opens the reminder link and picks a new slot); Patient response page (shows reschedule slots and sends the choice); Patient response service (checks the signed link and handles the reschedule); Existing booking logic (lists slots and applies booking rules); PostgreSQL (holds link records and runs the slot claim); Clinic staff (see the resulting appointment status)
 - Main path
-  - Dentist to Django web app: submit new treatment: patient, description, date performed
-  - Django web app to itself: check Dentist role permission and validate input (note: Role permissions are enforced on every request.)
-  - Django web app to PostgreSQL: write treatment and audit trail entry in one transaction (note: Related writes use transactions.)
-  - PostgreSQL to Django web app: treatment and audit entry stored
-  - Django web app to Dentist: treatment recorded in the patient's record
-- Alternative: dentist reviews history before recording
-  - Dentist to Django web app: request the patient's treatment history
-  - Django web app to PostgreSQL: read the patient's treatments and prescriptions
-  - PostgreSQL to Django web app: patient's treatment history
-  - Django web app to Dentist: treatment history shown, then the dentist records the treatment
-- Error: invalid input rejected
-  - Dentist to Django web app: submit treatment with invalid input
-  - Django web app to Dentist: input rejected with the reason; no data changed
-- Error: role-permission check refuses
-  - Dentist to Django web app: submit treatment without the needed role permission
-  - Django web app to Dentist: attempt refused and reported to the user; no data changed
-
-#### UC-008: Issue a prescription
-
-![UC-008: Issue a prescription](diagrams/project-architecture.design/sequence-diagrams-5.svg)
-
-- Participants: Dentist (writes the prescription and confirms the print); Django web app (prescription) (checks role, validates and saves the prescription); PostgreSQL (stores the prescription and its print status); Browser print page (prints the server-rendered prescription page)
-- Main path
-  - Dentist to Django web app (prescription): submit prescription content for a patient (note: Dentist role permission is checked on every request.)
-  - Django web app (prescription) to itself: validate prescription input
-  - Django web app (prescription) to PostgreSQL: save prescription with content and written date (note: The prescription is saved before printing.)
-  - PostgreSQL to Django web app (prescription): prescription saved
-  - Django web app (prescription) to Dentist: server-rendered prescription page, ask to print and confirm
-  - Dentist to Browser print page: print the prescription page from own device
-  - Browser print page to Dentist: printed page produced
-- Alternative: dentist confirms the print
-  - Dentist to Django web app (prescription): confirm the print
-  - Django web app (prescription) to PostgreSQL: set print status to confirmed
-  - PostgreSQL to Django web app (prescription): print status stored
-  - Django web app (prescription) to Dentist: print confirmed
-- Error: print fails or is unconfirmed
-  - Browser print page to Dentist: print failed or not confirmed
-  - Django web app (prescription) to PostgreSQL: flag prescription print status as failed or unconfirmed (note: The prescription stays saved.)
-  - PostgreSQL to Django web app (prescription): print status stored
-  - Django web app (prescription) to Dentist: print failure notice, reprint available
-
-#### UC-010: Record a payment
-
-![UC-010: Record a payment](diagrams/project-architecture.design/sequence-diagrams-6.svg)
-
-- Participants: Receptionist (enters the payment against a bill); Django web app (billing) (validates input and records payments and bill status); PostgreSQL (stores bills and payments)
-- Main path
-  - Receptionist to Django web app (billing): submit payment with bill id, amount and payment date (note: OPEN ISSUE: the document does not state which roles may record payments; role permissions are checked on every request.)
-  - Django web app (billing) to itself: validate payment input
-  - Django web app (billing) to PostgreSQL: insert payment linked to the bill (note: Related writes use a transaction.)
-  - PostgreSQL to Django web app (billing): payment stored
-  - Django web app (billing) to Receptionist: payment recorded, bill remains open
-- Alternative: payment settles the bill
-  - Django web app (billing) to PostgreSQL: update bill status to paid (note: OPEN ISSUE: the document does not state how a bill is judged settled.)
-  - PostgreSQL to Django web app (billing): bill marked paid
-  - Django web app (billing) to Receptionist: payment recorded, bill marked paid
-- Error: invalid input
-  - Django web app (billing) to Receptionist: input rejected with error shown, nothing stored (note: OPEN ISSUE: the document does not list the validation rules for payments.)
+  - Patient to Patient response page: open signed single-use reschedule link
+  - Patient response page to Patient response service: verify signed link token (note: The link is tied to its reminder and appointment and expires no later than the appointment start.)
+  - Patient response service to PostgreSQL: read response link record
+  - PostgreSQL to Patient response service: link record: unused, not expired
+  - Patient response service to Existing booking logic: get available reschedule slots for the appointment (note: Called through the existing interface, which is left unchanged.)
+  - Existing booking logic to Patient response service: available slots
+  - Patient response service to Patient response page: link valid, available slots (note: Slots are listed within 3 seconds for 95% of requests.)
+  - Patient response page to Patient: reschedule slot list
+  - Patient to Patient response page: choose new slot
+  - Patient response page to Patient response service: reschedule request with link token and chosen slot
+  - Patient response service to Existing booking logic: reschedule appointment to chosen slot (note: The same booking rules apply as for staff changes.)
+  - Existing booking logic to PostgreSQL: atomic conditional slot claim: claim new slot, release original (note: Both slot changes happen in one transaction, so on conflict only one change succeeds.)
+  - PostgreSQL to Existing booking logic: claim succeeded, appointment status moved
+  - Existing booking logic to Patient response service: appointment moved to new slot
+  - Patient response service to Patient response page: reschedule confirmed with new time
+  - Patient response page to Patient: new appointment time shown
+  - Existing booking logic to Clinic staff: moved status shown where staff see appointments
+- Alternative: slot already taken or booking rule broken
+  - PostgreSQL to Existing booking logic: claim failed, transaction rolled back
+  - Existing booking logic to Patient response service: reschedule rejected, original appointment unchanged
+  - Patient response service to Patient response page: reschedule rejected, original time kept
+  - Patient response page to Patient: slot not available, appointment unchanged
+- Error: invalid, used or expired link
+  - PostgreSQL to Patient response service: link record invalid, used or expired
+  - Patient response service to Patient response page: link rejected, no appointment change (note: Rejected before any appointment changes.)
+  - Patient response page to Patient: link not valid message
