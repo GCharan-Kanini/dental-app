@@ -4,6 +4,7 @@ from django.db import transaction
 
 from .models import Appointment, Slot
 from .records import BookingRecords, DjangoBookingRecords, SlotUnavailable  # noqa: F401
+from .reminders import send_reminder  # noqa: F401
 
 CONFIRM = "confirm"
 CANCEL = "cancel"
