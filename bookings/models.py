@@ -136,3 +136,32 @@ class DeliveryAttempt(models.Model):
 
     def __str__(self):
         return f"{self.appointment} {self.channel}: {self.outcome}"
+
+
+class ReminderClaim(models.Model):
+    """The right to send the one reminder of an appointment on one channel.
+
+    The unique constraint lets the store accept only one claim per appointment
+    and channel, so overlapping reminder runs cannot both send.
+    """
+
+    appointment = models.ForeignKey(Appointment, on_delete=models.PROTECT, related_name="reminder_claims")
+    channel = models.CharField(max_length=10, choices=ConsentRecord.Channel.choices)
+    claimed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(channel__in=["email", "sms"]), name="reminder_claim_channel_allowed"),
+            models.UniqueConstraint(
+                fields=["appointment", "channel"], name="reminder_claim_one_per_appointment_channel"
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        # Refuse an unknown channel before storing. Uniqueness is left to the
+        # database constraint so a duplicate surfaces as an IntegrityError.
+        self.full_clean(validate_unique=False, validate_constraints=False)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.appointment} {self.channel}: claimed"
