@@ -20,7 +20,7 @@ class SpySender:
 @pytest.fixture
 def appointment():
     slot = Slot.objects.create(starts_at=datetime(2030, 1, 1, 9, tzinfo=timezone.utc))
-    return Appointment.objects.create(patient=Patient.objects.create(name="Grace Hopper"), slot=slot)
+    return Appointment.objects.create(patient=Patient.objects.create(name="Grace Hopper", email="grace@example.com", mobile="+447700900123"), slot=slot)
 
 
 def send(appointment):

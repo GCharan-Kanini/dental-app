@@ -6,7 +6,8 @@ from django.core.mail import send_mail
 from django.db import transaction
 
 from .consent import consented_channels
-from .models import ConsentRecord
+from .deliveries import deliver, log_outcome, skip_reason
+from .models import ConsentRecord, DeliveryAttempt
 from .records import BookingRecords, DjangoBookingRecords
 
 CHANNEL_ORDER = [ConsentRecord.Channel.EMAIL, ConsentRecord.Channel.SMS]
@@ -19,12 +20,12 @@ class ChannelSender(Protocol):
 
 class EmailSender:
     def send(self, appointment, channel: str) -> None:
-        # The patient has no address on file yet; the recipient comes from settings.
+        recipient = appointment.patient.email.strip()
         send_mail(
             "Appointment reminder",
             f"Reminder: {appointment.patient} has an appointment at {appointment.slot}.",
             getattr(settings, "DEFAULT_FROM_EMAIL", None),
-            [getattr(settings, "REMINDER_EMAIL_TO", "patient@example.com")],
+            [recipient],
         )
 
 
@@ -45,14 +46,25 @@ def send_reminder(
 ) -> List[str]:
     """Send the reminder on each channel the patient consented to, as recorded now.
 
-    Returns the channels used; empty when the patient consented to none.
+    Every consented channel gets one delivery log entry: sent (with the attempt
+    count including automatic retries), skipped (no usable contact) or failed
+    (still failing after the last retry). Returns the channels sent; empty when
+    nothing was sent.
     """
     senders = senders if senders is not None else default_senders()
     records = records or DjangoBookingRecords()
     with transaction.atomic():
         appointment = records.get(appointment_id)
         allowed = consented_channels(appointment.patient)
-        used = [channel for channel in CHANNEL_ORDER if channel in allowed]
-        for channel in used:
-            senders[channel].send(appointment, channel)
-    return [str(channel) for channel in used]
+        sent = []
+        for channel in CHANNEL_ORDER:
+            if channel not in allowed:
+                continue
+            reason = skip_reason(appointment.patient, channel)
+            if reason:
+                log_outcome(appointment, channel, DeliveryAttempt.Outcome.SKIPPED, reason, 0)
+                continue
+            entry = deliver(appointment, channel, senders[channel])
+            if entry.outcome == DeliveryAttempt.Outcome.SENT:
+                sent.append(str(channel))
+    return sent

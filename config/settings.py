@@ -85,3 +85,6 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# Automatic retries of a failed reminder delivery before it is logged as failed.
+REMINDER_MAX_RETRIES = int(os.environ.get("REMINDER_MAX_RETRIES", "3"))

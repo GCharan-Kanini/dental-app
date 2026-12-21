@@ -5,6 +5,8 @@ from django.utils import timezone
 
 class Patient(models.Model):
     name = models.CharField(max_length=200)
+    email = models.CharField(max_length=254, blank=True, default="")
+    mobile = models.CharField(max_length=30, blank=True, default="")
 
     def __str__(self):
         return self.name
@@ -89,3 +91,48 @@ class ConsentRecord(models.Model):
 
     def __str__(self):
         return f"{self.patient} {self.channel}: {'given' if self.given else 'not given'}"
+
+
+class DeliveryAttempt(models.Model):
+    """The logged outcome of a reminder on one channel of one appointment.
+
+    One row per appointment and channel; a later run updates the row. A row
+    is only marked failed after the last bounded automatic retry has failed.
+    """
+
+    class Outcome(models.TextChoices):
+        SENT = "sent", "Sent"
+        SKIPPED = "skipped", "Skipped"
+        FAILED = "failed", "Failed"
+
+    appointment = models.ForeignKey(Appointment, on_delete=models.PROTECT, related_name="delivery_attempts")
+    channel = models.CharField(max_length=10, choices=ConsentRecord.Channel.choices)
+    outcome = models.CharField(max_length=10, choices=Outcome.choices)
+    reason = models.TextField(blank=True, default="")
+    attempt_count = models.PositiveIntegerField(default=0)
+    attempted_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["channel"]
+        constraints = [
+            models.CheckConstraint(condition=Q(channel__in=["email", "sms"]), name="delivery_channel_allowed"),
+            models.CheckConstraint(
+                condition=Q(outcome__in=["sent", "skipped", "failed"]), name="delivery_outcome_allowed"
+            ),
+            models.CheckConstraint(
+                condition=Q(outcome="sent") | ~Q(reason=""), name="delivery_reason_when_skipped_or_failed"
+            ),
+            models.CheckConstraint(
+                condition=Q(outcome="skipped") | Q(attempt_count__gte=1), name="delivery_attempts_when_tried"
+            ),
+            models.UniqueConstraint(fields=["appointment", "channel"], name="delivery_one_per_appointment_channel"),
+        ]
+        indexes = [models.Index(fields=["outcome"], name="delivery_outcome_idx")]
+
+    def save(self, *args, **kwargs):
+        # Refuse an unknown channel or outcome, or a missing reason, before storing.
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.appointment} {self.channel}: {self.outcome}"
