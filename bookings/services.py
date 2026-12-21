@@ -20,6 +20,13 @@ class ReminderResponseError(Exception):
     """The reminder response cannot be applied; the record is left unchanged."""
 
 
+def book_appointment(patient, slot: Slot, records: Optional[BookingRecords] = None) -> Appointment:
+    """Book a patient into a slot; refused with SlotUnavailable when the slot is held."""
+    records = records or DjangoBookingRecords()
+    with transaction.atomic():
+        return records.create(patient, slot)
+
+
 def apply_reminder_response(
     appointment_id: int,
     action: str,
