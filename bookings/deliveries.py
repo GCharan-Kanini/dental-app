@@ -5,9 +5,10 @@ from typing import Optional, Tuple
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import ConsentRecord, DeliveryAttempt
+from .models import ConsentRecord, DeliveryAttempt, ReminderClaim
 
 _MOBILE = re.compile(r"^\+?\d{7,15}$")
 
@@ -33,6 +34,27 @@ def skip_reason(patient, channel: str) -> Optional[str]:
     if not _MOBILE.match(number):
         return "mobile number unusable"
     return None
+
+
+def already_sent(appointment, channel: str) -> bool:
+    return DeliveryAttempt.objects.filter(
+        appointment=appointment, channel=channel, outcome=DeliveryAttempt.Outcome.SENT
+    ).exists()
+
+
+def claim_channel(appointment, channel: str) -> bool:
+    """Take the one reminder of this appointment and channel; False when it is already taken."""
+    try:
+        with transaction.atomic():
+            ReminderClaim.objects.create(appointment=appointment, channel=channel)
+    except IntegrityError:
+        return False
+    return True
+
+
+def release_channel(appointment, channel: str) -> None:
+    """Give the claim back after a failed delivery so a later run can try again."""
+    ReminderClaim.objects.filter(appointment=appointment, channel=channel).delete()
 
 
 def log_outcome(appointment, channel: str, outcome: str, reason: str, attempt_count: int) -> DeliveryAttempt:

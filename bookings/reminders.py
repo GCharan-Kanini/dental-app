@@ -6,7 +6,7 @@ from django.core.mail import send_mail
 from django.db import transaction
 
 from .consent import consented_channels
-from .deliveries import deliver, log_outcome, skip_reason
+from .deliveries import already_sent, claim_channel, deliver, log_outcome, release_channel, skip_reason
 from .models import ConsentRecord, DeliveryAttempt
 from .records import BookingRecords, DjangoBookingRecords
 
@@ -49,7 +49,7 @@ def send_reminder(
     Every consented channel gets one delivery log entry: sent (with the attempt
     count including automatic retries), skipped (no usable contact) or failed
     (still failing after the last retry). Returns the channels sent; empty when
-    nothing was sent.
+    nothing was sent. A channel that already has its reminder is not sent again.
     """
     senders = senders if senders is not None else default_senders()
     records = records or DjangoBookingRecords()
@@ -60,11 +60,17 @@ def send_reminder(
         for channel in CHANNEL_ORDER:
             if channel not in allowed:
                 continue
+            if already_sent(appointment, channel):
+                continue  # at most one reminder per appointment and channel
             reason = skip_reason(appointment.patient, channel)
             if reason:
                 log_outcome(appointment, channel, DeliveryAttempt.Outcome.SKIPPED, reason, 0)
                 continue
+            if not claim_channel(appointment, channel):
+                continue  # another run holds this appointment and channel
             entry = deliver(appointment, channel, senders[channel])
             if entry.outcome == DeliveryAttempt.Outcome.SENT:
                 sent.append(str(channel))
+            else:
+                release_channel(appointment, channel)
     return sent
