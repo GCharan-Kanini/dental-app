@@ -1,5 +1,6 @@
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 
 class Patient(models.Model):
@@ -57,3 +58,34 @@ class Appointment(models.Model):
 
     def __str__(self):
         return f"{self.patient} @ {self.slot} ({self.status})"
+
+
+class ConsentRecord(models.Model):
+    """A patient's current consent for one reminder channel.
+
+    One row per patient and channel; recording again replaces the state and
+    the time. A channel with no row has no consent.
+    """
+
+    class Channel(models.TextChoices):
+        EMAIL = "email", "Email"
+        SMS = "sms", "SMS"
+
+    patient = models.ForeignKey(Patient, on_delete=models.PROTECT, related_name="consents")
+    channel = models.CharField(max_length=10, choices=Channel.choices)
+    given = models.BooleanField()
+    recorded_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(channel__in=["email", "sms"]), name="consent_channel_allowed"),
+            models.UniqueConstraint(fields=["patient", "channel"], name="consent_one_per_patient_channel"),
+        ]
+
+    def save(self, *args, **kwargs):
+        # Refuse an unknown channel before storing.
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.patient} {self.channel}: {'given' if self.given else 'not given'}"
